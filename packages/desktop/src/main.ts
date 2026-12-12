@@ -13,6 +13,7 @@ import {
   protocol,
   screen,
   session,
+  shell,
   Tray,
 } from 'electron';
 import type {
@@ -76,6 +77,7 @@ import {
   type CopilotAction,
   type CopilotModelOption,
   type CopilotState,
+  type DiagnosticsReport,
   type GlassBackend,
   type GlassState,
   type LibraryToolbarState,
@@ -206,7 +208,9 @@ import type { MediaCandidate, VideoMode } from './capture/types';
 import { redactText } from './diagnostics/redact';
 import {
   configureCrashLog,
+  crashLogDir,
   currentLogFile,
+  readRecentErrors,
   writeCrashLog,
   writeErrorCrash,
 } from './diagnostics/crash-log';
@@ -314,6 +318,28 @@ function showCrashDialog(details: CrashDetails): void {
   } catch {
     console.error('[crash] dialog unavailable; record written to', details.logPath ?? 'console');
   }
+}
+
+/**
+ * Snapshot for the settings diagnostics panel and the clipboard copy.
+ * Recent errors come from the redacting crash-log sink, so the payload
+ * never carries credentials or media contents.
+ */
+function buildDiagnosticsReport(): DiagnosticsReport {
+  const backend = backendManager?.getState() ?? null;
+  return {
+    appVersion: app.getVersion(),
+    electronVersion: process.versions.electron ?? 'unknown',
+    nodeVersion: process.versions.node ?? 'unknown',
+    chromiumVersion: process.versions.chrome ?? 'unknown',
+    profile: DESKTOP_PROFILE.profile,
+    dataHomePath: DESKTOP_PROFILE.dataHomePath,
+    userDataPath: DESKTOP_PROFILE.paths.userDataPath,
+    logDir: crashLogDir(),
+    workspacePath: backend?.workspacePath ?? null,
+    backend,
+    recentErrors: readRecentErrors(50),
+  };
 }
 
 const APP_ROOT = path.join(__dirname, '..');
@@ -3311,6 +3337,19 @@ function registerIpc(): void {
     if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
     await backendManager?.restart();
     return { ok: true, state: backendManager?.getState() ?? null };
+  });
+
+  ipcMain.handle(IPC.diagnosticsGetReport, (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    return { ok: true, report: buildDiagnosticsReport() };
+  });
+
+  ipcMain.handle(IPC.diagnosticsOpenLogs, async (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    const dir = crashLogDir();
+    if (!dir) return { ok: false, error: 'logs-unavailable' };
+    const failure = await shell.openPath(dir);
+    return failure ? { ok: false, error: failure } : { ok: true };
   });
 
   ipcMain.handle(IPC.openLibrary, (event) => {

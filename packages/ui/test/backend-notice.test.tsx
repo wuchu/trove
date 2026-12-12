@@ -41,8 +41,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (root) {
-    act(() => root.unmount());
+  const current = root;
+  if (current) {
+    act(() => current.unmount());
     root = null;
   }
   container?.remove();

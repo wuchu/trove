@@ -28,10 +28,10 @@
 
 ## 5. Diagnostics IPC and panel
 
-- [ ] 5.1 Add `diagnosticsGetReport` / `diagnosticsOpenLogs` channels to `packages/desktop/src/ipc/contract.ts`, handlers in `main.ts` (report = versions, profile, paths, backend state, `readRecentErrors(50)`; open = `shell.openPath(logDir)`), and preload/bridge typings in `packages/desktop/src/preload.ts` + `packages/ui/src/bridge/types.ts`. Verify: `pnpm --filter desktop build` and `pnpm --filter ui build` typecheck; contract test lists both channels.
+- [x] 5.1 Add `diagnosticsGetReport` / `diagnosticsOpenLogs` channels to `packages/desktop/src/ipc/contract.ts`, handlers in `main.ts` (report = versions, profile, paths, backend state, `readRecentErrors(50)`; open = `shell.openPath(logDir)`), and preload/bridge typings in `packages/desktop/src/preload.ts` + `packages/ui/src/bridge/types.ts`. Verify: `pnpm --filter desktop build` and `pnpm --filter ui build` typecheck; contract test lists both channels.
 - [ ] 5.2 Rebuild the settings diagnostics tab: environment card (app/Electron/Node/Chromium versions, profile, data home + workspace paths), backend card (status, restarts, last error), recent errors list (newest-first), "Copy diagnostics" and "Open log directory" buttons. Verify: manual — panel shows all fields on a development profile; copy payload inspected contains no cookie/token substrings.
-- [ ] 5.3 Add a unit test asserting the copied report text is redacted and stable-shaped (mock report fixture → golden string fields present). Verify: `pnpm test` passes.
-- [ ] 5.4 Add i18n keys for all new panel strings and update the settings docs/help text if present. Verify: `pnpm i18n:check` passes; strings render in both supported locales in the app.
+- [x] 5.3 Add a unit test asserting the copied report text is redacted and stable-shaped (mock report fixture → golden string fields present). Verify: `pnpm test` passes.
+- [x] 5.4 Add i18n keys for all new panel strings and update the settings docs/help text if present. Verify: `pnpm i18n:check` passes; strings render in both supported locales in the app.
 
 ## 6. Renderer surface crash recovery
 

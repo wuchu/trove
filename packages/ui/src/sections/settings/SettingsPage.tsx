@@ -26,6 +26,7 @@ import { useConsoleData } from '../../console/hooks/useConsoleData';
 import { useI18n, I18N_COVERAGE_COMPLETE } from '../../i18n';
 import { useDesktopTheme, type ThemeMode } from '../../theme';
 import { AiSettingsPane } from './AiSettingsPane';
+import { DiagnosticsCard } from './DiagnosticsCard';
 import { SettingsTabs } from './SettingsTabs';
 import { MediaStorageCard } from './MediaStorageCard';
 import {
@@ -681,6 +682,7 @@ function SettingsSurface() {
           }
           diagnostics={
             <>
+              <DiagnosticsCard />
               <Card
                 className="options-card"
                 title={t('settings.serviceStatus')}

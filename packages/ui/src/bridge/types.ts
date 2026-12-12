@@ -40,6 +40,9 @@ import type {
   ChatApprovalDecision,
   ChatThread,
   ConfirmRequestState,
+  CrashRecord,
+  DiagnosticsReport,
+  DiagnosticsReportResult,
   CopilotAction,
   CopilotModelOption,
   CopilotModelsResult,
@@ -133,6 +136,9 @@ export type {
   ChatApprovalDecision,
   ChatThread,
   ConfirmRequestState,
+  CrashRecord,
+  DiagnosticsReport,
+  DiagnosticsReportResult,
   CopilotAction,
   CopilotModelOption,
   CopilotModelsResult,
@@ -347,6 +353,8 @@ export interface DesktopApi {
   skillsUpdate(disabledSkills: string[]): Promise<SkillCatalogResult>;
   skillsImport(kind: SkillImportKind, overwrite?: boolean): Promise<SkillImportResponse>;
   skillsRemove(path: string): Promise<SkillRemoveResponse>;
+  diagnosticsGetReport(): Promise<DiagnosticsReportResult>;
+  diagnosticsOpenLogs(): Promise<IpcResult>;
 
   copilotGetState(): Promise<CopilotState>;
   copilotSend(content: string, interrupt?: boolean): Promise<CopilotActionResult>;

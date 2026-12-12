@@ -41,8 +41,8 @@
 
 ## 7. Silent-catch policy guard
 
-- [ ] 7.1 Add a lint fixture test asserting `js.configs.recommended`'s `no-empty` flags a new `catch {}` (and passes comment-only catch) under the repo's `eslint.config.mjs`. Verify: fixture run via ESLint API fails on empty, passes on commented; `pnpm lint` green on the tree.
-- [ ] 7.2 Document the policy (IPC/RPC error paths should log or carry an explanatory comment; empty catch is a lint error) next to the eslint config or in `AGENTS.md` coding style. Verify: doc line exists and matches behavior.
+- [x] 7.1 Add a lint fixture test asserting `js.configs.recommended`'s `no-empty` flags a new `catch {}` (and passes comment-only catch) under the repo's `eslint.config.mjs`. Verify: fixture run via ESLint API fails on empty, passes on commented; `pnpm lint` green on the tree.
+- [x] 7.2 Document the policy (IPC/RPC error paths should log or carry an explanatory comment; empty catch is a lint error) next to the eslint config or in `AGENTS.md` coding style. Verify: doc line exists and matches behavior.
 
 ## 8. Integration check
 

@@ -27,7 +27,7 @@ Run from the repo root unless noted.
 
 ## Coding Style & Naming Conventions
 
-TypeScript everywhere. Prettier (`.prettierrc.mjs`) enforces 2-space indent, single quotes, semicolons, ES5 trailing commas, 100-col width, LF endings. ESLint extends `@eslint/js` + `typescript-eslint` recommended with `eslint-config-prettier`; unused vars must be prefixed `_` to silence. Use `camelCase` for variables/functions, `PascalCase` for React components and types, `kebab-case` for filenames except React components (e.g. `App.tsx`, `useOptionsData.ts`, `ollama-client.ts`).
+TypeScript everywhere. Prettier (`.prettierrc.mjs`) enforces 2-space indent, single quotes, semicolons, ES5 trailing commas, 100-col width, LF endings. ESLint extends `@eslint/js` + `typescript-eslint` recommended with `eslint-config-prettier`; unused vars must be prefixed `_` to silence. Silent catches are disallowed: `no-empty` is an error, so every IPC/RPC and crash-path `catch` must log or carry a comment explaining why swallowing is safe (a comment-only block passes). Use `camelCase` for variables/functions, `PascalCase` for React components and types, `kebab-case` for filenames except React components (e.g. `App.tsx`, `useOptionsData.ts`, `ollama-client.ts`).
 
 ## Testing Guidelines
 

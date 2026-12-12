@@ -220,6 +220,7 @@ import {
   type CrashDetails,
   type CrashPhase,
 } from './diagnostics/crash-guard';
+import { wireContentsUnresponsive, wireRendererGone } from './diagnostics/renderer-recovery';
 import {
   contentWebPreferences,
   hardenChromeView,
@@ -2689,6 +2690,11 @@ function configureContentView(tab: TabRuntime): void {
 async function recoverTab(tab: TabRuntime, reason: string): Promise<void> {
   if (tab.recovering) return;
   tab.recovering = true;
+  writeCrashLog({
+    level: 'err',
+    process: 'renderer',
+    message: `tab ${tab.id} renderer recovery (reason ${reason})`,
+  });
 
   const wasActive = isActiveTab(tab);
   const target =
@@ -4493,6 +4499,12 @@ async function createWindow(): Promise<void> {
       attachActiveContent(false);
     }
   });
+  wireRendererGone(chromeView.webContents, {
+    process: 'renderer',
+    subject: 'chrome view',
+    reload: () => chromeView?.webContents.reload(),
+  });
+  wireContentsUnresponsive(chromeView.webContents, 'chrome view');
   installPermissionHandler(session.fromPartition(SHARED_PARTITION));
 
   const restored = loadBrowserSession();

@@ -35,9 +35,9 @@
 
 ## 6. Renderer surface crash recovery
 
-- [ ] 6.1 Wire `chromeView.webContents.on('render-process-gone')` → crash-log record + `reload()`; `win.on('unresponsive')` → crash-log record only. Verify: unit test with a fake webContents emitter asserts a record is written and reload called for non-clean reasons, skipped for `clean-exit`.
-- [ ] 6.2 Record tab `recoverTab` events into the crash log (reason, tab id). Verify: manual with `electron.BrowserWindow` devtools or a test harness killing a tab renderer — banner-free recovery still happens and a log line appears.
-- [ ] 6.3 Note the new crash-recovery surfaces in the `desktop-app-runtime`/architecture docs touched by this change (one paragraph). Verify: doc exists; `pnpm lint` and `pnpm test` still pass.
+- [x] 6.1 Wire `chromeView.webContents.on('render-process-gone')` → crash-log record + `reload()`; `win.on('unresponsive')` → crash-log record only. Verify: unit test with a fake webContents emitter asserts a record is written and reload called for non-clean reasons, skipped for `clean-exit`.
+- [x] 6.2 Record tab `recoverTab` events into the crash log (reason, tab id). Verify: manual with `electron.BrowserWindow` devtools or a test harness killing a tab renderer — banner-free recovery still happens and a log line appears.
+- [x] 6.3 Note the new crash-recovery surfaces in the `desktop-app-runtime`/architecture docs touched by this change (one paragraph). Verify: doc exists; `pnpm lint` and `pnpm test` still pass.
 
 ## 7. Silent-catch policy guard
 

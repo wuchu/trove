@@ -728,3 +728,4 @@ packages/i18n/src/locales/en.ts   ← Record<MessageKey, string>，漏译即编�
 - `packages/desktop/INTERNAL-TEST-BUILD.md` - 内部测试包的安装、更新与回滚
 - `packages/desktop/CAPTURE-CHECKLIST.md` - 捕获场景验收清单
 - `openspec/specs/` - 当前能力规范（含 `desktop-automation-tasks`、`desktop-tool-catalog`、`desktop-ai-skills`、`media-storage-root` 等）
+  Gate probe: 2026-12-12

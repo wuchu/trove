@@ -2,10 +2,10 @@
 
 ## 1. Crash log sink (desktop main)
 
-- [ ] 1.1 Create `packages/desktop/src/diagnostics/crash-log.ts`: JSONL append to `<userData>/logs/errors-YYYYMMDD.log` with fields `ts, level, process, profile, version, message, stack?`, redacting every string via `redactText`. Verify: unit test writes records containing a `Set-Cookie` header and a token query URL, then asserts the file lines parse as JSON with `[redacted]` values.
-- [ ] 1.2 Add size rotation (5 MB cap, 4 files kept, oldest deleted) to the sink. Verify: unit test with an injected size cap rotates `errors-*.log.1..3` and removes the excess file.
-- [ ] 1.3 Expose an exported tail reader (`readRecentErrors(limit)`) used by diagnostics later. Verify: unit test with a fixture log returns the last N parsed records in newest-first order.
-- [ ] 1.4 Document the log location and format in `ARCHITECTURE.md` (or a short section under `packages/desktop` docs) noting profile isolation and rotation caps. Verify: doc section exists and matches the constants in code.
+- [x] 1.1 Create `packages/desktop/src/diagnostics/crash-log.ts`: JSONL append to `<userData>/logs/errors-YYYYMMDD.log` with fields `ts, level, process, profile, version, message, stack?`, redacting every string via `redactText`. Verify: unit test writes records containing a `Set-Cookie` header and a token query URL, then asserts the file lines parse as JSON with `[redacted]` values.
+- [x] 1.2 Add size rotation (5 MB cap, 4 files kept, oldest deleted) to the sink. Verify: unit test with an injected size cap rotates `errors-*.log.1..3` and removes the excess file.
+- [x] 1.3 Expose an exported tail reader (`readRecentErrors(limit)`) used by diagnostics later. Verify: unit test with a fixture log returns the last N parsed records in newest-first order.
+- [x] 1.4 Document the log location and format in `ARCHITECTURE.md` (or a short section under `packages/desktop` docs) noting profile isolation and rotation caps. Verify: doc section exists and matches the constants in code.
 
 ## 2. Main process crash guard
 

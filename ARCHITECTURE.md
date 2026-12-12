@@ -335,7 +335,7 @@ POST http://localhost:11434/v1/chat/completions
 
 ### 8. 崩溃日志与诊断（`packages/desktop/src/diagnostics`）
 
-主进程是唯一落盘方：`crash-log.ts` 把结构化 JSONL 记录追加到当前 profile 的 `<userData>/logs/errors-YYYYMMDD.log`（开发/生产 userData 目录不同，日志天然隔离）。字段固定为 `ts, level, process, profile, version, message, stack?`；`process` 取 `main`/`backend`/`app`/`vfs`/`renderer`。所有字符串写入前经 `redactText`/`redactEvent` 脱敏（cookie、token、签名 URL 等）。轮转上限：单文件 5 MB（`DEFAULT_MAX_BYTES`），共保留 4 个文件（`DEFAULT_KEEP_FILES`，当前文件 + `.1..3`，超出删除最旧）。后端与独立进程的崩溃经 `TROVE_CRASH {json}` stderr 行契约回传主进程持久化（见 `packages/app`、`packages/vfs` 入口）。
+主进程是唯一落盘方：`crash-log.ts` 把结构化 JSONL 记录追加到当前 profile 的 `<userData>/logs/errors-YYYYMMDD.log`（开发/生产 userData 目录不同，日志天然隔离）。字段固定为 `ts, level, process, profile, version, message, stack?`；`process` 取 `main`/`backend`/`app`/`vfs`/`renderer`。所有字符串写入前经 `redactText`/`redactEvent` 脱敏（cookie、token、签名 URL 等）。轮转上限：单文件 5 MB（`DEFAULT_MAX_BYTES`），共保留 4 个文件（`DEFAULT_KEEP_FILES`，当前文件 + `.1..3`，超出删除最旧）。后端与独立进程的崩溃经 `TROVE_CRASH {json}` stderr 行契约回传主进程持久化：契约定义在 `packages/vfs/src/crash-report.ts`（`app`/`vfs` 入口注册 `uncaughtException`/`unhandledRejection`，打印一行含 `process, version, profile, message, stack?, ts` 的标记后以非零码退出，自身不做文件 I/O）；`BackendManager.log()` 把管道来的 stderr 行交给 `ingestBackendLine` 写入本 sink，即持久化归主进程所有（main-process-owned）。
 
 ## 设计决策
 

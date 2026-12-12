@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { crashMarkerLine } from 'vfs';
 import {
   configureCrashLog,
+  ingestBackendLine,
   readRecentErrors,
   resetCrashLog,
   writeCrashLog,
@@ -117,5 +119,53 @@ describe('crash-log sink', () => {
     writeCrashLog({ level: 'err', process: 'main', message: 'ignored' });
     expect(listLogFiles()).toEqual([]);
     expect(readRecentErrors(10)).toEqual([]);
+  });
+});
+
+describe('ingestBackendLine', () => {
+  function records(): Array<Record<string, string>> {
+    const file = path.join(dir, listLogFiles()[0]);
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line));
+  }
+
+  it('persists stderr lines as redacted backend error records', () => {
+    configureCrashLog({ dir, profile: 'test', version: '0.4.0' });
+    ingestBackendLine('err', 'request failed Set-Cookie: sessionid=abc123');
+    const [record] = records();
+    expect(record.process).toBe('backend');
+    expect(record.level).toBe('err');
+    expect(record.message).toContain('Set-Cookie: [redacted]');
+    expect(record.message).not.toContain('abc123');
+  });
+
+  it('parses TROVE_CRASH marker lines into fatal records', () => {
+    configureCrashLog({ dir, profile: 'test', version: '0.4.0' });
+    ingestBackendLine(
+      'err',
+      crashMarkerLine({
+        process: 'app',
+        version: '1.0.0',
+        profile: 'development',
+        message: 'uncaughtException: boom',
+        stack: 'Error: boom\n    at fn (file.js:1:1)',
+        ts: '2026-12-12T00:00:00.000Z',
+      })
+    );
+    const [record] = records();
+    expect(record.process).toBe('backend');
+    expect(record.level).toBe('fatal');
+    expect(record.message).toContain('app crash');
+    expect(record.message).toContain('boom');
+    expect(record.stack).toContain('at fn');
+  });
+
+  it('ignores ordinary stdout lines', () => {
+    configureCrashLog({ dir, profile: 'test', version: '0.4.0' });
+    ingestBackendLine('out', 'routine progress');
+    expect(listLogFiles()).toEqual([]);
   });
 });

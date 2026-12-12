@@ -16,9 +16,9 @@
 
 ## 3. Backend and standalone crash reporting
 
-- [ ] 3.1 In `packages/app/src/index.ts` and `packages/vfs/src/index.ts`, register `uncaughtException` / `unhandledRejection` handlers that print one JSON crash line to stderr (marked `TROVE_CRASH`, including version + profile) and exit non-zero. Verify: `BMR_PROFILE=test pnpm --filter app exec node -e ...`-style unit test (or spawned-process test) asserts the marker line and exit code 1.
-- [ ] 3.2 In `BackendManager.log()` (`packages/desktop/src/backend/backend-process.ts`), persist piped backend lines through the crash-log sink (stderr → `err` level; `TROVE_CRASH` lines parsed into a structured record). Verify: unit test feeds a fake stderr chunk and asserts a redacted JSONL record with `process: "backend"` is written.
-- [ ] 3.3 Update the backend-side comment/docs so the `TROVE_CRASH` line contract between backend and desktop is described where redact/crash-log docs live. Verify: doc mentions marker, fields, and that persistence is main-process-owned.
+- [x] 3.1 In `packages/app/src/index.ts` and `packages/vfs/src/index.ts`, register `uncaughtException` / `unhandledRejection` handlers that print one JSON crash line to stderr (marked `TROVE_CRASH`, including version + profile) and exit non-zero. Verify: `BMR_PROFILE=test pnpm --filter app exec node -e ...`-style unit test (or spawned-process test) asserts the marker line and exit code 1.
+- [x] 3.2 In `BackendManager.log()` (`packages/desktop/src/backend/backend-process.ts`), persist piped backend lines through the crash-log sink (stderr → `err` level; `TROVE_CRASH` lines parsed into a structured record). Verify: unit test feeds a fake stderr chunk and asserts a redacted JSONL record with `process: "backend"` is written.
+- [x] 3.3 Update the backend-side comment/docs so the `TROVE_CRASH` line contract between backend and desktop is described where redact/crash-log docs live. Verify: doc mentions marker, fields, and that persistence is main-process-owned.
 
 ## 4. Shell-visible backend crash notice
 

@@ -7,10 +7,17 @@
  * imports: `configureCrashLog` is called once from main.ts with the
  * profile-scoped userData directory, so the sink stays unit-testable and
  * every write funnels through this single redacting choke point.
+ *
+ * Backend crash reporting contract: the `app`/`vfs` entries never write
+ * files; on an unexpected error they print one `TROVE_CRASH {json}` line
+ * (fields `process`, `version`, `profile`, `message`, `stack?`, `ts`; see
+ * `packages/vfs/src/crash-report.ts`) to stderr. `BackendManager` pipes
+ * stderr here via `ingestBackendLine`, so persistence is main-process-owned.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseCrashMarker } from 'vfs';
 import { redactEvent } from './redact';
 
 export type CrashProcess = 'main' | 'backend' | 'app' | 'vfs' | 'renderer';
@@ -164,6 +171,30 @@ export function writeErrorCrash(
 ): void {
   const { message, stack } = errorFromUnknown(error);
   writeCrashLog({ level, process, message, stack }, now);
+}
+
+/**
+ * Persist a line piped from the backend utility process.
+ *
+ * `TROVE_CRASH` marker lines (contract in `vfs/src/crash-report.ts`; the
+ * backend never writes files itself — persistence is main-process-owned)
+ * become fatal structured records; other stderr lines are kept at `err`
+ * level so the log covers everything the backend reported before exit.
+ */
+export function ingestBackendLine(stream: 'out' | 'err', line: string): void {
+  const crash = parseCrashMarker(line);
+  if (crash) {
+    writeCrashLog({
+      level: 'fatal',
+      process: 'backend',
+      message: `${crash.process} crash (version ${crash.version}, profile ${crash.profile}): ${crash.message}`,
+      stack: crash.stack,
+    });
+    return;
+  }
+  if (stream === 'err') {
+    writeCrashLog({ level: 'err', process: 'backend', message: line });
+  }
 }
 
 /** Tail the newest records across the rotated series, newest first. */

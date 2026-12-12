@@ -295,27 +295,30 @@ function showCrashDialog(details: CrashDetails): void {
     frames ? `\n${frames}` : '',
     details.logPath ? `\n${nt('crash.logLocation')}\n${details.logPath}` : '',
   ].join('');
+  const options: Electron.MessageBoxOptions = {
+    type: 'error',
+    title: nt('crash.dialogTitle'),
+    message: nt('crash.dialogMessage'),
+    detail,
+    buttons: [nt('crash.copyDetails'), nt('crash.dismiss')],
+    defaultId: 0,
+    noLink: true,
+  };
   try {
-    void dialog
-      .showMessageBox({
-        type: 'error',
-        title: nt('crash.dialogTitle'),
-        message: nt('crash.dialogMessage'),
-        detail,
-        buttons: [nt('crash.copyDetails'), nt('crash.dismiss')],
-        defaultId: 0,
-        noLink: true,
-      })
-      .then(({ response }) => {
-        if (response !== 0) return;
-        try {
-          clipboard.writeText(
-            [details.message, details.stack ?? '', details.logPath ?? ''].join('\n')
-          );
-        } catch {
-          // Clipboard unavailable; the crash log still holds the record.
-        }
-      });
+    // On macOS an app-modal async dialog (no parent) still runs a nested
+    // modal loop that blocks the main thread, defeating keep-alive. Attaching
+    // the dialog to the window presents it as a non-blocking sheet.
+    const result = win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+    void result.then(({ response }) => {
+      if (response !== 0) return;
+      try {
+        clipboard.writeText(
+          [details.message, details.stack ?? '', details.logPath ?? ''].join('\n')
+        );
+      } catch {
+        // Clipboard unavailable; the crash log still holds the record.
+      }
+    });
   } catch {
     console.error('[crash] dialog unavailable; record written to', details.logPath ?? 'console');
   }

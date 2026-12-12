@@ -22,9 +22,9 @@
 
 ## 4. Shell-visible backend crash notice
 
-- [ ] 4.1 Consume `api.onBackendState` in `packages/ui/src/shell/Shell.tsx`: render an inline Alert when status is `restarting` or `unavailable`, including restart count and error, with a "Restart now" action calling `api.backendRestart()`. Verify: manual `pnpm dev:desktop:ui` — kill the backend PID and see the banner appear with `1/3`, then use the button to restart.
-- [ ] 4.2 Add i18n keys for the banner strings (all locales). Verify: `pnpm i18n:check` passes.
-- [ ] 4.3 Add a component/unit test or snapshot covering banner visibility per backend status transition. Verify: `pnpm test` passes with the new case.
+- [x] 4.1 Consume `api.onBackendState` in `packages/ui/src/shell/Shell.tsx`: render an inline Alert when status is `restarting` or `unavailable`, including restart count and error, with a "Restart now" action calling `api.backendRestart()`. Verify: manual `pnpm dev:desktop:ui` — kill the backend PID and see the banner appear with `1/3`, then use the button to restart.
+- [x] 4.2 Add i18n keys for the banner strings (all locales). Verify: `pnpm i18n:check` passes.
+- [x] 4.3 Add a component/unit test or snapshot covering banner visibility per backend status transition. Verify: `pnpm test` passes with the new case.
 
 ## 5. Diagnostics IPC and panel
 

@@ -1292,6 +1292,34 @@ body:not(.section-home) #toolbar {
   text-overflow: ellipsis;
 }
 
+/* Persistent backend crash notice. Native content views always paint above
+   this HTML surface below the title band, so the banner is pinned inside the
+   band (same placement contract as .shell-error) and stays while the backend
+   status is restarting/unavailable. */
+.backend-notice-band {
+  position: fixed;
+  top: 4px;
+  left: 50%;
+  z-index: 42;
+  width: min(60vw, 560px);
+  transform: translateX(-50%);
+}
+
+.backend-notice-band .ant-alert {
+  padding: 2px 10px;
+  border-radius: 8px;
+}
+
+.backend-notice-band .ant-alert-description {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.backend-notice-active .shell-error {
+  top: 46px;
+}
+
 /* ----------------------------------------------------------------------- */
 /* macOS glass chrome                                                      */
 /* ----------------------------------------------------------------------- */

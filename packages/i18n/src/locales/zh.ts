@@ -921,4 +921,8 @@ export const zh = {
   'crash.copyDetails': '复制详情',
   'crash.dismiss': '关闭',
   'crash.logLocation': '崩溃日志位置：',
+  'backend.banner.restarting': '后台服务崩溃，正在自动重启。',
+  'backend.banner.unavailable': '后台服务不可用，捕获与图库可能无法工作。',
+  'backend.banner.restartCount': '自动重启：{count}/{max}',
+  'backend.banner.restartNow': '立即重启',
 } as const satisfies Record<string, string>;

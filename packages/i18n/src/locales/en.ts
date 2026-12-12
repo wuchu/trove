@@ -947,4 +947,9 @@ export const en: Record<MessageKey, string> = {
   'crash.copyDetails': 'Copy Details',
   'crash.dismiss': 'Close',
   'crash.logLocation': 'Crash log location:',
+  'backend.banner.restarting': 'The background service crashed and is restarting automatically.',
+  'backend.banner.unavailable':
+    'The background service is unavailable. Captures and the library may not work.',
+  'backend.banner.restartCount': 'Automatic restarts: {count}/{max}',
+  'backend.banner.restartNow': 'Restart now',
 };

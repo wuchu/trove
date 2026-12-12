@@ -32,6 +32,7 @@ import {
 } from '@ant-design/icons';
 import { Dropdown } from 'antd';
 import type {
+  BackendState,
   BrowserTabState,
   ConfirmRequestState,
   GlassState,
@@ -48,6 +49,7 @@ import type {
 } from '../bridge/types';
 import { useDesktopEvent } from '../bridge/hooks';
 import { useI18n } from '../i18n';
+import { BackendNotice, shouldShowBackendNotice } from './BackendNotice';
 import { shouldApplyInlineCompletion, shouldKeepAddressDraft } from './omnibox-state';
 import { elideUrl } from './url-display';
 import type { MessageKey } from 'i18n';
@@ -127,6 +129,7 @@ export function Shell() {
   const [permission, setPermission] = useState<PermissionRequestState | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequestState | null>(null);
   const [dataProfile, setDataProfile] = useState<string | null>(null);
+  const [backendState, setBackendState] = useState<BackendState | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsOpenRef = useRef(false);
 
@@ -184,6 +187,11 @@ export function Shell() {
     document.body.classList.toggle('chat-docked', panels.chatDock === 'docked');
   }, [panels.chatDock]);
 
+  const backendNoticeVisible = shouldShowBackendNotice(backendState);
+  useEffect(() => {
+    document.body.classList.toggle('backend-notice-active', backendNoticeVisible);
+  }, [backendNoticeVisible]);
+
   useEffect(() => {
     document.body.classList.toggle('window-fullscreen', chrome.fullscreen);
     document.body.classList.toggle('custom-titlebar', chrome.customTitlebar);
@@ -240,8 +248,27 @@ export function Shell() {
     if (state) setGlass(state);
   });
   useDesktopEvent(api.onBackendState, (state) => {
-    if (state?.profile) setDataProfile(state.profile);
+    if (!state) return;
+    setBackendState(state);
+    if (state.profile) setDataProfile(state.profile);
   });
+
+  useEffect(() => {
+    let active = true;
+    api
+      .backendGetState()
+      .then((state) => {
+        if (active && state) setBackendState(state);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const restartBackend = useCallback(() => {
+    api.backendRestart().catch((err) => showError(errorText(err)));
+  }, [showError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1334,6 +1361,12 @@ export function Shell() {
           </Dropdown>
         </div>
       </header>
+
+      {backendNoticeVisible && (
+        <div id="backend-notice" className="backend-notice-band" role="alert" aria-live="assertive">
+          <BackendNotice state={backendState!} onRestart={restartBackend} />
+        </div>
+      )}
 
       <p
         id="error"

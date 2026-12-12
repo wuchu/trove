@@ -914,4 +914,11 @@ export const zh = {
 
   'trash.restore': '恢复',
   'trash.purge': '永久删除',
+
+  'crash.dialogTitle': '应用遇到未处理的异常',
+  'crash.dialogMessage':
+    'Trove 主进程捕获到一个异常。应用会继续运行；如果问题反复出现，请重启应用。',
+  'crash.copyDetails': '复制详情',
+  'crash.dismiss': '关闭',
+  'crash.logLocation': '崩溃日志位置：',
 } as const satisfies Record<string, string>;

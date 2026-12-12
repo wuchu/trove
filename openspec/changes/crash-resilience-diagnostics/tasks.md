@@ -9,10 +9,10 @@
 
 ## 2. Main process crash guard
 
-- [ ] 2.1 Register `process.on('uncaughtException')` / `process.on('unhandledRejection')` early in `packages/desktop/src/main.ts` (before `app.whenReady()` work) routing to the crash-log sink; startup-phase failures keep fail-fast exit after logging. Verify: unit test for the guard module (handler injection) asserts a runtime rejection logs a record and does not call quit, while a pre-ready exception schedules exit.
-- [ ] 2.2 Implement the fuse: 3 uncaught exceptions from distinct sources within 60s → `saveBrowserSessionNow()` + window-state save + graceful `app.quit()`. Verify: unit test with fake timers triggers 3 distinct and 2 distinct exceptions, asserting quit only in the first case.
-- [ ] 2.3 Show a deduped error dialog (summary, first stack frames, log path, "Copy Details" via clipboard) on uncaught exceptions; wrap dialog itself in try/catch falling back to log-only. Verify: unit test asserts same-signature errors within the dedup window produce one dialog call; manual: trigger `queueMicrotask(() => { throw new Error('x') })` from dev console and observe dialog + log line.
-- [ ] 2.4 Add i18n keys for the crash dialog strings in `packages/i18n` (all locales). Verify: `pnpm i18n:check` passes.
+- [x] 2.1 Register `process.on('uncaughtException')` / `process.on('unhandledRejection')` early in `packages/desktop/src/main.ts` (before `app.whenReady()` work) routing to the crash-log sink; startup-phase failures keep fail-fast exit after logging. Verify: unit test for the guard module (handler injection) asserts a runtime rejection logs a record and does not call quit, while a pre-ready exception schedules exit.
+- [x] 2.2 Implement the fuse: 3 uncaught exceptions from distinct sources within 60s → `saveBrowserSessionNow()` + window-state save + graceful `app.quit()`. Verify: unit test with fake timers triggers 3 distinct and 2 distinct exceptions, asserting quit only in the first case.
+- [x] 2.3 Show a deduped error dialog (summary, first stack frames, log path, "Copy Details" via clipboard) on uncaught exceptions; wrap dialog itself in try/catch falling back to log-only. Verify: unit test asserts same-signature errors within the dedup window produce one dialog call; manual: trigger `queueMicrotask(() => { throw new Error('x') })` from dev console and observe dialog + log line.
+- [x] 2.4 Add i18n keys for the crash dialog strings in `packages/i18n` (all locales). Verify: `pnpm i18n:check` passes.
 
 ## 3. Backend and standalone crash reporting
 

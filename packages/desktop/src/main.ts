@@ -205,6 +205,18 @@ import { createWebContentsSignInPage } from './agent/tools/web-contents-signin-p
 import type { MediaCandidate, VideoMode } from './capture/types';
 import { redactText } from './diagnostics/redact';
 import {
+  configureCrashLog,
+  currentLogFile,
+  writeCrashLog,
+  writeErrorCrash,
+} from './diagnostics/crash-log';
+import {
+  createCrashGuard,
+  firstStackFrames,
+  type CrashDetails,
+  type CrashPhase,
+} from './diagnostics/crash-guard';
+import {
   contentWebPreferences,
   hardenChromeView,
   hardenContentView,
@@ -228,6 +240,81 @@ app.setName(DESKTOP_PROFILE.appName);
 app.setPath('userData', DESKTOP_PROFILE.paths.userDataPath);
 
 const APP_DISPLAY_NAME = DESKTOP_PROFILE.appName;
+
+configureCrashLog({
+  dir: path.join(DESKTOP_PROFILE.paths.userDataPath, 'logs'),
+  profile: DESKTOP_PROFILE.profile,
+  version: app.getVersion(),
+});
+
+// Flipped once app.whenReady() has completed; startup failures keep the
+// conventional fail-fast exit instead of the keep-alive runtime path.
+let mainPhase: CrashPhase = 'startup';
+
+const crashGuard = createCrashGuard({
+  record: ({ message, stack, fatal }) =>
+    writeCrashLog({
+      level: fatal ? 'fatal' : 'err',
+      process: 'main',
+      message,
+      stack,
+    }),
+  notify: showCrashDialog,
+  requestExit: (fatalPattern) => {
+    if (!fatalPattern) {
+      app.exit(1);
+      return;
+    }
+    try {
+      saveBrowserSessionNow();
+      saveWindowStateNow();
+    } catch (error) {
+      writeErrorCrash('main', 'err', error);
+    }
+    app.quit();
+  },
+  logPath: () => currentLogFile(),
+});
+
+process.on('uncaughtException', (error) => crashGuard.uncaughtException(error, mainPhase));
+process.on('unhandledRejection', (reason) => crashGuard.unhandledRejection(reason));
+
+/**
+ * Deduped, copyable crash dialog. Any failure here falls back to log-only so
+ * the reporting surface can never mask the crash itself.
+ */
+function showCrashDialog(details: CrashDetails): void {
+  const frames = firstStackFrames(details.stack);
+  const detail = [
+    details.message,
+    frames ? `\n${frames}` : '',
+    details.logPath ? `\n${nt('crash.logLocation')}\n${details.logPath}` : '',
+  ].join('');
+  try {
+    void dialog
+      .showMessageBox({
+        type: 'error',
+        title: nt('crash.dialogTitle'),
+        message: nt('crash.dialogMessage'),
+        detail,
+        buttons: [nt('crash.copyDetails'), nt('crash.dismiss')],
+        defaultId: 0,
+        noLink: true,
+      })
+      .then(({ response }) => {
+        if (response !== 0) return;
+        try {
+          clipboard.writeText(
+            [details.message, details.stack ?? '', details.logPath ?? ''].join('\n')
+          );
+        } catch {
+          // Clipboard unavailable; the crash log still holds the record.
+        }
+      });
+  } catch {
+    console.error('[crash] dialog unavailable; record written to', details.logPath ?? 'console');
+  }
+}
 
 const APP_ROOT = path.join(__dirname, '..');
 const UI_DIR = path.join(APP_ROOT, 'renderer', 'ui');
@@ -5068,6 +5155,7 @@ if (!app.requestSingleInstanceLock()) {
     await createWindow();
     setupTray();
     setupAutoUpdates();
+    mainPhase = 'runtime';
   });
 }
 

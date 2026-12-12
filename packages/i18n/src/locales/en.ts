@@ -940,4 +940,11 @@ export const en: Record<MessageKey, string> = {
 
   'trash.restore': 'Restore',
   'trash.purge': 'Delete permanently',
+
+  'crash.dialogTitle': 'Unhandled application error',
+  'crash.dialogMessage':
+    'Trove caught an unexpected error in the main process. The app keeps running; restart it if the problem repeats.',
+  'crash.copyDetails': 'Copy Details',
+  'crash.dismiss': 'Close',
+  'crash.logLocation': 'Crash log location:',
 };

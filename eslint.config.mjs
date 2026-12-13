@@ -82,6 +82,12 @@ export default tseslint.config(
       ],
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-var-requires': 'off',
+      // Silent-catch policy: an empty `catch {}` is a lint error (inherited
+      // from js.configs.recommended; pinned here so intent is explicit).
+      // IPC/RPC and crash-path error handlers must log the error or leave a
+      // comment explaining why swallowing it is safe — a comment-only catch
+      // block satisfies no-empty.
+      'no-empty': ['error', { allowEmptyCatch: false }],
     },
   }
 );

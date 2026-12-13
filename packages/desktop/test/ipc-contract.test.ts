@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  IPC,
   isAllowedNavigationUrl,
   isVideoMode,
   normalizeNavigationUrl,
   sanitizeCandidates,
 } from '../src/ipc/contract';
+
+describe('IPC channels', () => {
+  it('exposes the diagnostics channels', () => {
+    expect(IPC.diagnosticsGetReport).toBe('desktop:diagnostics-get-report');
+    expect(IPC.diagnosticsOpenLogs).toBe('desktop:diagnostics-open-logs');
+  });
+});
 
 describe('normalizeNavigationUrl', () => {
   it('adds https for bare hosts', () => {

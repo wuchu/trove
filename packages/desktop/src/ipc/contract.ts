@@ -12,6 +12,10 @@ import type { ChatSnapshot, ChatThread } from '../copilot/types';
 import type { AutomationRunReason, AutomationTaskView } from '../automation/types';
 import type { ToolCategoryId } from '../agent/tools/catalog';
 import type { WorkspaceSkillDiagnostic, WorkspaceSkillSource } from '../agent/skills';
+import type { CrashRecord } from '../diagnostics/crash-log';
+import type { BackendState } from '../backend/types';
+
+export type { CrashRecord };
 
 export type { CaptureSessionSnapshot, MediaCandidate, PageScanResult, VideoMode };
 export type { CaptureTargetKind };
@@ -155,6 +159,8 @@ export const IPC = {
   skillsUpdate: 'desktop:skills-update',
   skillsImport: 'desktop:skills-import',
   skillsRemove: 'desktop:skills-remove',
+  diagnosticsGetReport: 'desktop:diagnostics-get-report',
+  diagnosticsOpenLogs: 'desktop:diagnostics-open-logs',
 } as const;
 
 export const EVENTS = {
@@ -718,6 +724,29 @@ export interface AgentRunDetailResult {
 export interface IpcResult {
   ok: boolean;
   error?: string;
+}
+
+/**
+ * Snapshot the diagnostics panel exports to the renderer. All string values
+ * are produced main-side from already-redacted sources (crash-log records)
+ * or fixed metadata, so the clipboard copy needs no second pass.
+ */
+export interface DiagnosticsReport {
+  appVersion: string;
+  electronVersion: string;
+  nodeVersion: string;
+  chromiumVersion: string;
+  profile: string;
+  dataHomePath: string;
+  userDataPath: string;
+  logDir: string | null;
+  workspacePath: string | null;
+  backend: BackendState | null;
+  recentErrors: CrashRecord[];
+}
+
+export interface DiagnosticsReportResult extends IpcResult {
+  report?: DiagnosticsReport;
 }
 
 export function sanitizeLibraryToolbarState(raw: unknown): LibraryToolbarState | null {

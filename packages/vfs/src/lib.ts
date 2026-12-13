@@ -110,3 +110,11 @@ export {
   type WorkspaceAdmissionOptions,
   type WorkspaceAdmissionResult,
 } from './profile';
+export {
+  crashMarkerLine,
+  parseCrashMarker,
+  installCrashReporting,
+  readPackageVersion,
+  type TroveCrashLine,
+  type CrashReportingOptions,
+} from './crash-report';

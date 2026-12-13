@@ -333,6 +333,10 @@ POST http://localhost:11434/v1/chat/completions
 - **标签归并**：AI 返回的规范化标签经 `tag_aliases` 命中已有词表；未命中的标签创建为新词条，`system:*` 标签始终保留。
 - **供应商无关**：Ollama 只是默认预置（`http://localhost:11434/v1`）；LM Studio、llama.cpp、vLLM 等任何本地 OpenAI 兼容服务同等可用。
 
+### 8. 崩溃日志与诊断（`packages/desktop/src/diagnostics`）
+
+主进程是唯一落盘方：`crash-log.ts` 把结构化 JSONL 记录追加到当前 profile 的 `<userData>/logs/errors-YYYYMMDD.log`（开发/生产 userData 目录不同，日志天然隔离）。字段固定为 `ts, level, process, profile, version, message, stack?`；`process` 取 `main`/`backend`/`app`/`vfs`/`renderer`。所有字符串写入前经 `redactText`/`redactEvent` 脱敏（cookie、token、签名 URL 等）。轮转上限：单文件 5 MB（`DEFAULT_MAX_BYTES`），共保留 4 个文件（`DEFAULT_KEEP_FILES`，当前文件 + `.1..3`，超出删除最旧）。后端与独立进程的崩溃经 `TROVE_CRASH {json}` stderr 行契约回传主进程持久化：契约定义在 `packages/vfs/src/crash-report.ts`（`app`/`vfs` 入口注册 `uncaughtException`/`unhandledRejection`，打印一行含 `process, version, profile, message, stack?, ts` 的标记后以非零码退出，自身不做文件 I/O）；`BackendManager.log()` 把管道来的 stderr 行交给 `ingestBackendLine` 写入本 sink，即持久化归主进程所有（main-process-owned）。渲染面崩溃恢复集中在 `renderer-recovery.ts`：chrome view 的 `render-process-gone`（跳过 `clean-exit`）先写 `renderer` 记录再原地 `reload()`（chrome 状态在磁盘，重载安全）；主窗口是 `BaseWindow`、没有窗口级 `unresponsive` 事件，改由 chrome view 的 webContents 上报渲染挂起，只写 `warn` 记录、不强制退出；标签页崩溃沿用既有 `recoverTab` 重建路径，并在入口处补写含 reason 与 tab id 的记录，三类事件与主进程崩溃一起进入同一 JSONL 日志供设置页「诊断」面板回读。
+
 ## 设计决策
 
 ### Decision 1: WebSocket + HTTP 双通道

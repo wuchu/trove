@@ -44,6 +44,7 @@ import {
   type BackendInfo,
   type BackendRequestResult,
   type BackendState,
+  type DiagnosticsReportResult,
   type FindResultState,
   type GlassState,
   type LibraryToolbarCommand,
@@ -232,6 +233,9 @@ export const api = {
     ipcRenderer.invoke(IPC.skillsImport, { kind, overwrite }) as Promise<SkillImportResponse>,
   skillsRemove: (path: string) =>
     ipcRenderer.invoke(IPC.skillsRemove, { path }) as Promise<SkillRemoveResponse>,
+  diagnosticsGetReport: () =>
+    ipcRenderer.invoke(IPC.diagnosticsGetReport) as Promise<DiagnosticsReportResult>,
+  diagnosticsOpenLogs: () => ipcRenderer.invoke(IPC.diagnosticsOpenLogs) as Promise<IpcResult>,
   getWindowChrome: () => ipcRenderer.invoke(IPC.windowGetChrome) as Promise<WindowChromeState>,
   toggleWindowZoom: () => ipcRenderer.invoke(IPC.windowToggleZoom) as Promise<IpcResult>,
   copilotGetState: () => ipcRenderer.invoke(IPC.copilotGetState) as Promise<CopilotState>,

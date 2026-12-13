@@ -11,6 +11,25 @@ import { VFSAPI } from './api';
 import { createWebSocketServer } from './websocket-server';
 import { createHTTPServer } from './http-server';
 import { parseArgs } from './config';
+import { installCrashReporting, readPackageVersion } from './crash-report';
+import { resolveProfile } from './profile';
+import path from 'node:path';
+
+// Same TROVE_CRASH stderr contract as the app entry: report one structured
+// line, exit non-zero, and let the supervisor (or the terminal) take over.
+function resolveCrashProfile(): string {
+  try {
+    return resolveProfile({ env: process.env });
+  } catch {
+    return 'unknown';
+  }
+}
+
+installCrashReporting({
+  processName: 'vfs',
+  version: readPackageVersion(path.join(__dirname, '..')),
+  profile: resolveCrashProfile(),
+});
 
 /**
  * WebSocket Server port (default: 8765)

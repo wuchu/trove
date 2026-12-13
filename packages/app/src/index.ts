@@ -10,6 +10,8 @@ import {
   createHTTPServer,
   createWebSocketServer,
   defaultPorts,
+  installCrashReporting,
+  readPackageVersion,
   resolveDataHome,
   resolveProfile,
   SQLiteDatabase,
@@ -18,6 +20,7 @@ import {
   type ExternalHandler,
 } from 'vfs';
 import { VisionClient } from './vision/client';
+import path from 'node:path';
 import { ConfigStore } from './config-store';
 import { EventBus } from './event-bus';
 import { createAppExternalHandler } from './handlers';
@@ -35,6 +38,23 @@ import {
 const MAX_UPLOAD_SIZE = process.env.VFS_MAX_UPLOAD_SIZE
   ? parseInt(process.env.VFS_MAX_UPLOAD_SIZE, 10)
   : undefined;
+
+// Installed before any async work so startup-phase failures also emit the
+// TROVE_CRASH marker line the desktop host persists (see vfs/crash-report).
+function resolveCrashProfile(): string {
+  try {
+    return resolveProfile({ env: process.env });
+  } catch {
+    // An unresolvable profile is reported with the crash itself, not here.
+    return 'unknown';
+  }
+}
+
+installCrashReporting({
+  processName: 'app',
+  version: readPackageVersion(path.join(__dirname, '..')),
+  profile: resolveCrashProfile(),
+});
 
 function sourceDomainOf(sourceUrl: string | null | undefined): string | null {
   if (!sourceUrl) return null;

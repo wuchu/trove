@@ -940,4 +940,34 @@ export const en: Record<MessageKey, string> = {
 
   'trash.restore': 'Restore',
   'trash.purge': 'Delete permanently',
+
+  'crash.dialogTitle': 'Unhandled application error',
+  'crash.dialogMessage':
+    'Trove caught an unexpected error in the main process. The app keeps running; restart it if the problem repeats.',
+  'crash.copyDetails': 'Copy Details',
+  'crash.dismiss': 'Close',
+  'crash.logLocation': 'Crash log location:',
+  'settings.diagnostics.title': 'Crash & environment diagnostics',
+  'settings.diagnostics.appVersion': 'App version',
+  'settings.diagnostics.profile': 'Data profile',
+  'settings.diagnostics.dataHome': 'Data home',
+  'settings.diagnostics.userData': 'User data directory',
+  'settings.diagnostics.workspace': 'Workspace path',
+  'settings.diagnostics.logDir': 'Log directory',
+  'settings.diagnostics.backend': 'Backend',
+  'settings.diagnostics.restarts': 'restarts: {count}',
+  'settings.diagnostics.recentErrors': 'Recent errors',
+  'settings.diagnostics.noErrors': 'No error records yet.',
+  'settings.diagnostics.copy': 'Copy diagnostics',
+  'settings.diagnostics.copied': 'Diagnostics copied to clipboard (redacted).',
+  'settings.diagnostics.copyFailed': 'Could not copy diagnostics.',
+  'settings.diagnostics.openLogs': 'Open log directory',
+  'settings.diagnostics.openLogsFailed': 'Could not open the log directory.',
+  'settings.diagnostics.loadFailed': 'Could not load the diagnostics report.',
+
+  'backend.banner.restarting': 'The background service crashed and is restarting automatically.',
+  'backend.banner.unavailable':
+    'The background service is unavailable. Captures and the library may not work.',
+  'backend.banner.restartCount': 'Automatic restarts: {count}/{max}',
+  'backend.banner.restartNow': 'Restart now',
 };

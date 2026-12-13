@@ -914,4 +914,33 @@ export const zh = {
 
   'trash.restore': '恢复',
   'trash.purge': '永久删除',
+
+  'crash.dialogTitle': '应用遇到未处理的异常',
+  'crash.dialogMessage':
+    'Trove 主进程捕获到一个异常。应用会继续运行；如果问题反复出现，请重启应用。',
+  'crash.copyDetails': '复制详情',
+  'crash.dismiss': '关闭',
+  'crash.logLocation': '崩溃日志位置：',
+  'settings.diagnostics.title': '崩溃与环境诊断',
+  'settings.diagnostics.appVersion': '应用版本',
+  'settings.diagnostics.profile': '数据配置',
+  'settings.diagnostics.dataHome': '数据主目录',
+  'settings.diagnostics.userData': '用户数据目录',
+  'settings.diagnostics.workspace': '工作区路径',
+  'settings.diagnostics.logDir': '日志目录',
+  'settings.diagnostics.backend': '后端',
+  'settings.diagnostics.restarts': '重启次数：{count}',
+  'settings.diagnostics.recentErrors': '最近错误',
+  'settings.diagnostics.noErrors': '暂无错误记录。',
+  'settings.diagnostics.copy': '复制诊断信息',
+  'settings.diagnostics.copied': '诊断信息已复制到剪贴板（已脱敏）。',
+  'settings.diagnostics.copyFailed': '复制诊断信息失败。',
+  'settings.diagnostics.openLogs': '打开日志目录',
+  'settings.diagnostics.openLogsFailed': '打开日志目录失败。',
+  'settings.diagnostics.loadFailed': '无法加载诊断报告。',
+
+  'backend.banner.restarting': '后台服务崩溃，正在自动重启。',
+  'backend.banner.unavailable': '后台服务不可用，捕获与图库可能无法工作。',
+  'backend.banner.restartCount': '自动重启：{count}/{max}',
+  'backend.banner.restartNow': '立即重启',
 } as const satisfies Record<string, string>;

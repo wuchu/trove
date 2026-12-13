@@ -2,6 +2,7 @@ import { app, utilityProcess } from 'electron';
 import type { UtilityProcess } from 'electron';
 import path from 'node:path';
 import type { DataProfile } from 'vfs';
+import { ingestBackendLine } from '../diagnostics/crash-log';
 import { redactEvent, redactText } from '../diagnostics/redact';
 import { verifyBackendProfile } from '../profile';
 import { BackendClient } from './backend-client';
@@ -259,6 +260,13 @@ export class BackendManager {
     }
   }
 
+  /**
+   * Echo a piped backend line and persist it through the main-process
+   * crash-log sink. Backend entries emit `TROVE_CRASH {json}` lines instead
+   * of writing files themselves; the sink records those (plus ordinary
+   * stderr) redacted — see `diagnostics/crash-log.ts` and the contract in
+   * `vfs/src/crash-report.ts`.
+   */
   private log(stream: 'out' | 'err', chunk: Buffer): void {
     const next = this.logBuffers[stream] + chunk.toString();
     const lines = next.split('\n');
@@ -267,14 +275,17 @@ export class BackendManager {
     for (const line of lines) {
       if (!line.trim()) continue;
       console.log(`[backend:${stream}] ${redactText(line)}`);
+      ingestBackendLine(stream, line);
     }
   }
 
   private flushLogs(): void {
-    for (const stream of ['out', 'err'] as const) {
+    for (const stream of ['out' as const, 'err' as const]) {
       const line = this.logBuffers[stream];
       this.logBuffers[stream] = '';
-      if (line.trim()) console.log(`[backend:${stream}] ${redactText(line)}`);
+      if (!line.trim()) continue;
+      console.log(`[backend:${stream}] ${redactText(line)}`);
+      ingestBackendLine(stream, line);
     }
   }
 

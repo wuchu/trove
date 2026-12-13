@@ -13,6 +13,7 @@ import {
   protocol,
   screen,
   session,
+  shell,
   Tray,
 } from 'electron';
 import type {
@@ -76,6 +77,7 @@ import {
   type CopilotAction,
   type CopilotModelOption,
   type CopilotState,
+  type DiagnosticsReport,
   type GlassBackend,
   type GlassState,
   type LibraryToolbarState,
@@ -205,6 +207,21 @@ import { createWebContentsSignInPage } from './agent/tools/web-contents-signin-p
 import type { MediaCandidate, VideoMode } from './capture/types';
 import { redactText } from './diagnostics/redact';
 import {
+  configureCrashLog,
+  crashLogDir,
+  currentLogFile,
+  readRecentErrors,
+  writeCrashLog,
+  writeErrorCrash,
+} from './diagnostics/crash-log';
+import {
+  createCrashGuard,
+  firstStackFrames,
+  type CrashDetails,
+  type CrashPhase,
+} from './diagnostics/crash-guard';
+import { wireContentsUnresponsive, wireRendererGone } from './diagnostics/renderer-recovery';
+import {
   contentWebPreferences,
   hardenChromeView,
   hardenContentView,
@@ -228,6 +245,106 @@ app.setName(DESKTOP_PROFILE.appName);
 app.setPath('userData', DESKTOP_PROFILE.paths.userDataPath);
 
 const APP_DISPLAY_NAME = DESKTOP_PROFILE.appName;
+
+configureCrashLog({
+  dir: path.join(DESKTOP_PROFILE.paths.userDataPath, 'logs'),
+  profile: DESKTOP_PROFILE.profile,
+  version: app.getVersion(),
+});
+
+// Flipped once app.whenReady() has completed; startup failures keep the
+// conventional fail-fast exit instead of the keep-alive runtime path.
+let mainPhase: CrashPhase = 'startup';
+
+const crashGuard = createCrashGuard({
+  record: ({ message, stack, fatal }) =>
+    writeCrashLog({
+      level: fatal ? 'fatal' : 'err',
+      process: 'main',
+      message,
+      stack,
+    }),
+  notify: showCrashDialog,
+  requestExit: (fatalPattern) => {
+    if (!fatalPattern) {
+      app.exit(1);
+      return;
+    }
+    try {
+      saveBrowserSessionNow();
+      saveWindowStateNow();
+    } catch (error) {
+      writeErrorCrash('main', 'err', error);
+    }
+    app.quit();
+  },
+  logPath: () => currentLogFile(),
+});
+
+process.on('uncaughtException', (error) => crashGuard.uncaughtException(error, mainPhase));
+process.on('unhandledRejection', (reason) => crashGuard.unhandledRejection(reason));
+
+/**
+ * Deduped, copyable crash dialog. Any failure here falls back to log-only so
+ * the reporting surface can never mask the crash itself.
+ */
+function showCrashDialog(details: CrashDetails): void {
+  const frames = firstStackFrames(details.stack);
+  const detail = [
+    details.message,
+    frames ? `\n${frames}` : '',
+    details.logPath ? `\n${nt('crash.logLocation')}\n${details.logPath}` : '',
+  ].join('');
+  const options: Electron.MessageBoxOptions = {
+    type: 'error',
+    title: nt('crash.dialogTitle'),
+    message: nt('crash.dialogMessage'),
+    detail,
+    buttons: [nt('crash.copyDetails'), nt('crash.dismiss')],
+    defaultId: 0,
+    noLink: true,
+  };
+  try {
+    // On macOS an app-modal async dialog (no parent) still runs a nested
+    // modal loop that blocks the main thread, defeating keep-alive. Attaching
+    // the dialog to the window presents it as a non-blocking sheet.
+    const result = win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+    void result.then(({ response }) => {
+      if (response !== 0) return;
+      try {
+        clipboard.writeText(
+          [details.message, details.stack ?? '', details.logPath ?? ''].join('\n')
+        );
+      } catch {
+        // Clipboard unavailable; the crash log still holds the record.
+      }
+    });
+  } catch {
+    console.error('[crash] dialog unavailable; record written to', details.logPath ?? 'console');
+  }
+}
+
+/**
+ * Snapshot for the settings diagnostics panel and the clipboard copy.
+ * Recent errors come from the redacting crash-log sink, so the payload
+ * never carries credentials or media contents.
+ */
+function buildDiagnosticsReport(): DiagnosticsReport {
+  const backend = backendManager?.getState() ?? null;
+  return {
+    appVersion: app.getVersion(),
+    electronVersion: process.versions.electron ?? 'unknown',
+    nodeVersion: process.versions.node ?? 'unknown',
+    chromiumVersion: process.versions.chrome ?? 'unknown',
+    profile: DESKTOP_PROFILE.profile,
+    dataHomePath: DESKTOP_PROFILE.dataHomePath,
+    userDataPath: DESKTOP_PROFILE.paths.userDataPath,
+    logDir: crashLogDir(),
+    workspacePath: backend?.workspacePath ?? null,
+    backend,
+    recentErrors: readRecentErrors(50),
+  };
+}
 
 const APP_ROOT = path.join(__dirname, '..');
 const UI_DIR = path.join(APP_ROOT, 'renderer', 'ui');
@@ -2576,6 +2693,11 @@ function configureContentView(tab: TabRuntime): void {
 async function recoverTab(tab: TabRuntime, reason: string): Promise<void> {
   if (tab.recovering) return;
   tab.recovering = true;
+  writeCrashLog({
+    level: 'err',
+    process: 'renderer',
+    message: `tab ${tab.id} renderer recovery (reason ${reason})`,
+  });
 
   const wasActive = isActiveTab(tab);
   const target =
@@ -3224,6 +3346,19 @@ function registerIpc(): void {
     if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
     await backendManager?.restart();
     return { ok: true, state: backendManager?.getState() ?? null };
+  });
+
+  ipcMain.handle(IPC.diagnosticsGetReport, (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    return { ok: true, report: buildDiagnosticsReport() };
+  });
+
+  ipcMain.handle(IPC.diagnosticsOpenLogs, async (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    const dir = crashLogDir();
+    if (!dir) return { ok: false, error: 'logs-unavailable' };
+    const failure = await shell.openPath(dir);
+    return failure ? { ok: false, error: failure } : { ok: true };
   });
 
   ipcMain.handle(IPC.openLibrary, (event) => {
@@ -4367,6 +4502,12 @@ async function createWindow(): Promise<void> {
       attachActiveContent(false);
     }
   });
+  wireRendererGone(chromeView.webContents, {
+    process: 'renderer',
+    subject: 'chrome view',
+    reload: () => chromeView?.webContents.reload(),
+  });
+  wireContentsUnresponsive(chromeView.webContents, 'chrome view');
   installPermissionHandler(session.fromPartition(SHARED_PARTITION));
 
   const restored = loadBrowserSession();
@@ -5068,6 +5209,7 @@ if (!app.requestSingleInstanceLock()) {
     await createWindow();
     setupTray();
     setupAutoUpdates();
+    mainPhase = 'runtime';
   });
 }
 

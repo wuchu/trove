@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Trove desktop host: trusted UI shell, CDP capture host, and AI agent runtime",
   "main": "dist/main.js",

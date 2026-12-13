@@ -28,6 +28,9 @@ Open `http://127.0.0.1:8899/`.
       expected saved/duplicate result
 - [x] `ERR_ABORTED` media requests are recorded as `video-aborted` and do not
       increment the failure counter
+- [x] Permission queue: a page plus two iframe origins requesting
+      `notifications` on `127.0.0.1:8899/8898/8897` shows one modal with a
+      pending count; answering advances to the next origin
 
 ## Real Douyin (logged-in session reused from the spike profile)
 

@@ -65,7 +65,8 @@ import type {
   PanelState,
   PanelStateResult,
   PageScanResult,
-  PermissionRequestState,
+  PermissionQueueSnapshot,
+  SitePermissionDecision,
   SearchEngineId,
   SectionActionResult,
   SectionId,
@@ -161,7 +162,8 @@ export type {
   PanelState,
   PanelStateResult,
   PageScanResult,
-  PermissionRequestState,
+  PermissionQueueSnapshot,
+  SitePermissionDecision,
   SearchEngineId,
   SectionActionResult,
   SectionId,
@@ -247,11 +249,6 @@ interface AgentProviderCheckResult extends IpcResult {
   provider?: AgentProviderStatus;
 }
 
-interface PermissionResolved {
-  id: string;
-  allowed: boolean;
-}
-
 interface ConfirmResolved {
   id: string;
   allowed: boolean;
@@ -293,6 +290,20 @@ export interface DesktopApi {
   tabActivate(tabId: string): Promise<TabActionResult>;
 
   permissionRespond(id: string, allowed: boolean): Promise<IpcResult>;
+  permissionDecisionsList(): Promise<{
+    ok: boolean;
+    decisions?: SitePermissionDecision[];
+    error?: string;
+  }>;
+  permissionDecisionsRevoke(
+    origin: string,
+    permission: string
+  ): Promise<{ ok: boolean; decisions?: SitePermissionDecision[]; error?: string }>;
+  permissionDecisionsClear(): Promise<{
+    ok: boolean;
+    decisions?: SitePermissionDecision[];
+    error?: string;
+  }>;
   findStart(query: string): Promise<FindActionResult>;
   findStop(): Promise<IpcResult>;
   findNext(query: string): Promise<FindActionResult>;
@@ -391,8 +402,7 @@ export interface DesktopApi {
   onBackendState(callback: (state: BackendState) => void): () => void;
   onBackendEvent(callback: (event: BackendEvent) => void): () => void;
   onTabs(callback: (state: TabsState) => void): () => void;
-  onPermissionRequest(callback: (request: PermissionRequestState) => void): () => void;
-  onPermissionResolved(callback: (result: PermissionResolved) => void): () => void;
+  onPermissionQueue(callback: (snapshot: PermissionQueueSnapshot) => void): () => void;
   onFindResult(callback: (result: FindResultState) => void): () => void;
   onFocusFind(callback: () => void): () => void;
   onZoom(callback: (zoom: ZoomState) => void): () => void;

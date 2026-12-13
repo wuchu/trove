@@ -49,7 +49,8 @@ import {
   type GlassState,
   type LibraryToolbarCommand,
   type LibraryToolbarState,
-  type PermissionRequestState,
+  type PermissionQueueSnapshot,
+  type SitePermissionDecision,
   type ThemeStateInput,
   type ZoomState,
   type CaptureStateSnapshot,
@@ -117,6 +118,24 @@ export const api = {
   permissionRespond: (id: string, allowed: boolean) =>
     ipcRenderer.invoke(IPC.permissionRespond, { id, allowed }) as Promise<{
       ok: boolean;
+      error?: string;
+    }>,
+  permissionDecisionsList: () =>
+    ipcRenderer.invoke(IPC.permissionDecisionsList) as Promise<{
+      ok: boolean;
+      decisions?: SitePermissionDecision[];
+      error?: string;
+    }>,
+  permissionDecisionsRevoke: (origin: string, permission: string) =>
+    ipcRenderer.invoke(IPC.permissionDecisionsRevoke, { origin, permission }) as Promise<{
+      ok: boolean;
+      decisions?: SitePermissionDecision[];
+      error?: string;
+    }>,
+  permissionDecisionsClear: () =>
+    ipcRenderer.invoke(IPC.permissionDecisionsClear) as Promise<{
+      ok: boolean;
+      decisions?: SitePermissionDecision[];
       error?: string;
     }>,
   findStart: (query: string) =>
@@ -333,16 +352,10 @@ export const api = {
     ipcRenderer.on(EVENTS.tabs, listener);
     return () => ipcRenderer.removeListener(EVENTS.tabs, listener);
   },
-  onPermissionRequest: (callback: (request: PermissionRequestState) => void) => {
-    const listener = (_event: unknown, request: PermissionRequestState) => callback(request);
-    ipcRenderer.on(EVENTS.permissionRequest, listener);
-    return () => ipcRenderer.removeListener(EVENTS.permissionRequest, listener);
-  },
-  onPermissionResolved: (callback: (result: { id: string; allowed: boolean }) => void) => {
-    const listener = (_event: unknown, result: { id: string; allowed: boolean }) =>
-      callback(result);
-    ipcRenderer.on(EVENTS.permissionResolved, listener);
-    return () => ipcRenderer.removeListener(EVENTS.permissionResolved, listener);
+  onPermissionQueue: (callback: (snapshot: PermissionQueueSnapshot) => void) => {
+    const listener = (_event: unknown, snapshot: PermissionQueueSnapshot) => callback(snapshot);
+    ipcRenderer.on(EVENTS.permissionQueue, listener);
+    return () => ipcRenderer.removeListener(EVENTS.permissionQueue, listener);
   },
   onFindResult: (callback: (result: FindResultState) => void) => {
     const listener = (_event: unknown, result: FindResultState) => callback(result);

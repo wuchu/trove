@@ -29,6 +29,7 @@ import { AiSettingsPane } from './AiSettingsPane';
 import { DiagnosticsCard } from './DiagnosticsCard';
 import { SettingsTabs } from './SettingsTabs';
 import { MediaStorageCard } from './MediaStorageCard';
+import { SitePermissionsCard } from './SitePermissionsCard';
 import {
   DEFAULT_MAX_VIDEO_SIZE,
   MAX_VIDEO_SIZE_LIMIT,
@@ -354,6 +355,7 @@ function SettingsSurface() {
           general={
             <>
               <DesktopSettingsCard notify={(kind, text) => messageApi[kind](text)} />
+              <SitePermissionsCard />
               <Card className="options-card" title={t('settings.appearance')}>
                 <div className="status-row">
                   <Space direction="vertical" size={2}>

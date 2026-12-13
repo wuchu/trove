@@ -41,7 +41,7 @@ import type {
   OmniboxRect,
   OmniboxSuggestion,
   PanelState,
-  PermissionRequestState,
+  PermissionQueueSnapshot,
   SectionState,
   TabsState,
   ZoomState,
@@ -126,7 +126,11 @@ export function Shell() {
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findCount, setFindCount] = useState('');
-  const [permission, setPermission] = useState<PermissionRequestState | null>(null);
+  const [permissionQueue, setPermissionQueue] = useState<PermissionQueueSnapshot | null>(null);
+  const [permissionNotice, setPermissionNotice] = useState<{
+    origin: string;
+    permission: string;
+  } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequestState | null>(null);
   const [dataProfile, setDataProfile] = useState<string | null>(null);
   const [backendState, setBackendState] = useState<BackendState | null>(null);
@@ -220,18 +224,25 @@ export function Shell() {
   useDesktopEvent(api.onPanels, applyPanelState);
   useDesktopEvent(api.onSection, applySectionState);
   useDesktopEvent(api.onLibraryToolbar, setLibraryToolbar);
-  useDesktopEvent(api.onPermissionRequest, (request) => {
-    if (!request?.id) return;
-    setPermission(request);
-    setConfirm(null);
+  useDesktopEvent(api.onPermissionQueue, (snapshot) => {
+    if (!snapshot) return;
+    setPermissionQueue(snapshot.current ? snapshot : null);
+    setPermissionNotice(snapshot.notice ?? null);
+    if (snapshot.notice && !snapshot.current) {
+      setShellError(
+        t('shell.permissionTimedOut', {
+          origin: snapshot.notice.origin,
+          name: PERMISSION_LABELS[snapshot.notice.permission]
+            ? t(PERMISSION_LABELS[snapshot.notice.permission]!)
+            : snapshot.notice.permission,
+        })
+      );
+    }
+    if (snapshot.current) setConfirm(null);
   });
   useDesktopEvent(api.onConfirmRequest, (request) => {
     if (!request?.id) return;
     setConfirm(request);
-    setPermission(null);
-  });
-  useDesktopEvent(api.onPermissionResolved, (result) => {
-    setPermission((current) => (current?.id === result.id ? null : current));
   });
   useDesktopEvent(api.onConfirmResolved, (result) => {
     setConfirm((current) => (current?.id === result.id ? null : current));
@@ -556,10 +567,10 @@ export function Shell() {
 
   const respond = useCallback(
     async (allowed: boolean) => {
-      const request = confirm ?? permission;
+      const request = confirm ?? permissionQueue?.current ?? null;
       if (!request) return;
       setConfirm(null);
-      setPermission(null);
+      setPermissionQueue(null);
       try {
         const result = confirm
           ? await api.confirmRespond(request.id, allowed)
@@ -569,7 +580,7 @@ export function Shell() {
         setShellError(errorText(err));
       }
     },
-    [confirm, permission, t]
+    [confirm, permissionQueue, t]
   );
 
   useEffect(() => {
@@ -577,7 +588,7 @@ export function Shell() {
       const modifier = event.metaKey || event.ctrlKey;
       if (event.key === 'Escape') {
         if (document.activeElement === addressRef.current) return;
-        if (confirm || permission) {
+        if (confirm || permissionQueue?.current) {
           event.preventDefault();
           void respond(false);
           return;
@@ -616,7 +627,7 @@ export function Shell() {
     confirm,
     createBrowserTab,
     findOpen,
-    permission,
+    permissionQueue,
     respond,
     tabs.tabs,
   ]);
@@ -942,20 +953,32 @@ export function Shell() {
         allow: confirm.confirmLabel || t('shell.allow'),
         deny: confirm.denyLabel || t('shell.deny'),
       }
-    : permission
+    : permissionQueue?.current
       ? {
           title: t('shell.permissionRequest'),
           body: [
             t('shell.permissionOrigin', {
-              origin: permission.origin || t('shell.unknownOrigin'),
+              origin: permissionQueue.current.origin || t('shell.unknownOrigin'),
             }),
             t('shell.permissionName', {
-              name: PERMISSION_LABELS[permission.permission]
-                ? t(PERMISSION_LABELS[permission.permission]!)
-                : permission.permission,
+              name: PERMISSION_LABELS[permissionQueue.current.permission]
+                ? t(PERMISSION_LABELS[permissionQueue.current.permission]!)
+                : permissionQueue.current.permission,
             }),
-            permission.requestingUrl && permission.requestingUrl !== permission.origin
-              ? t('shell.permissionPage', { url: permission.requestingUrl })
+            permissionQueue.current.requestingUrl &&
+            permissionQueue.current.requestingUrl !== permissionQueue.current.origin
+              ? t('shell.permissionPage', { url: permissionQueue.current.requestingUrl })
+              : '',
+            permissionQueue.pending > 0
+              ? t('shell.permissionPending', { count: permissionQueue.pending })
+              : '',
+            permissionNotice
+              ? t('shell.permissionTimedOut', {
+                  origin: permissionNotice.origin,
+                  name: PERMISSION_LABELS[permissionNotice.permission]
+                    ? t(PERMISSION_LABELS[permissionNotice.permission]!)
+                    : permissionNotice.permission,
+                })
               : '',
           ]
             .filter(Boolean)

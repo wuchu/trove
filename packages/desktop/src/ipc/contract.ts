@@ -94,6 +94,9 @@ export const IPC = {
   tabClose: 'desktop:tab-close',
   tabActivate: 'desktop:tab-activate',
   permissionRespond: 'desktop:permission-respond',
+  permissionDecisionsList: 'desktop:permission-decisions-list',
+  permissionDecisionsRevoke: 'desktop:permission-decisions-revoke',
+  permissionDecisionsClear: 'desktop:permission-decisions-clear',
   findStart: 'desktop:find-start',
   findStop: 'desktop:find-stop',
   findNext: 'desktop:find-next',
@@ -172,8 +175,7 @@ export const EVENTS = {
   agentEvent: 'desktop:agent-event',
   agentProvider: 'desktop:agent-provider',
   tabs: 'desktop:tabs',
-  permissionRequest: 'desktop:permission-request',
-  permissionResolved: 'desktop:permission-resolved',
+  permissionQueue: 'desktop:permission-queue',
   copilot: 'desktop:copilot',
   copilotDelta: 'desktop:copilot-delta',
   copilotThinkingDelta: 'desktop:copilot-thinking-delta',
@@ -285,6 +287,25 @@ export interface PermissionRequestState {
   requestingUrl: string;
 }
 
+export interface PermissionQueueSnapshot {
+  current: PermissionRequestState | null;
+  pending: number;
+  notice: { origin: string; permission: string } | null;
+}
+
+export interface SitePermissionDecision {
+  origin: string;
+  permission: string;
+  allowed: boolean;
+  decidedAt: number;
+}
+
+export interface SitePermissionDecisionsResult {
+  ok: boolean;
+  decisions?: SitePermissionDecision[];
+  error?: string;
+}
+
 export interface FindResultState {
   activeTabId: string | null;
   requestId: number;
@@ -330,6 +351,7 @@ export interface AppPreferences {
   disabledTools: string[];
   disabledSkills: string[];
   automationSeedVersion: number;
+  sitePermissions: SitePermissionDecision[];
 }
 
 export interface OmniboxRect {

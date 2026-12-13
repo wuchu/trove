@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EVENTS,
   IPC,
   isAllowedNavigationUrl,
   isVideoMode,
@@ -89,5 +90,16 @@ describe('sanitizeCandidates', () => {
   it('rejects non-arrays and empty lists', () => {
     expect(sanitizeCandidates(null)).toBeNull();
     expect(sanitizeCandidates([])).toBeNull();
+  });
+});
+
+describe('permission IPC surface', () => {
+  it('exposes the decision channels and queue event', () => {
+    expect(IPC.permissionDecisionsList).toBe('desktop:permission-decisions-list');
+    expect(IPC.permissionDecisionsRevoke).toBe('desktop:permission-decisions-revoke');
+    expect(IPC.permissionDecisionsClear).toBe('desktop:permission-decisions-clear');
+    expect(EVENTS.permissionQueue).toBe('desktop:permission-queue');
+    expect('permissionRequest' in EVENTS).toBe(false);
+    expect('permissionResolved' in EVENTS).toBe(false);
   });
 });

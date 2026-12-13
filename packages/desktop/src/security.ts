@@ -1,6 +1,7 @@
-import { session } from 'electron';
 import type { WebContentsView, WebPreferences } from 'electron';
+import { installSessionPermissionHandlers, type PermissionQueue } from './permissions';
 import { normalizeNavigationUrl } from './ipc/contract';
+import { session } from 'electron';
 
 export function contentWebPreferences(partition = 'persist:web'): WebPreferences {
   return {
@@ -13,16 +14,8 @@ export function contentWebPreferences(partition = 'persist:web'): WebPreferences
   };
 }
 
-const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
-
-export function hardenWebSession(partition = 'persist:web'): void {
-  const target = session.fromPartition(partition);
-  target.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(ALLOWED_PERMISSIONS.has(permission));
-  });
-  target.setPermissionCheckHandler((_webContents, permission) => {
-    return ALLOWED_PERMISSIONS.has(permission);
-  });
+export function hardenWebSession(partition: string, permissionQueue: PermissionQueue): void {
+  installSessionPermissionHandlers(session.fromPartition(partition), permissionQueue);
 }
 
 export function hardenContentView(view: WebContentsView, onPopup: (url: string) => void): void {

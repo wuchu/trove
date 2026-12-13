@@ -21,7 +21,6 @@ import type {
   IpcMainInvokeEvent,
   MenuItemConstructorOptions,
   NativeImage,
-  Session,
   WebContents,
 } from 'electron';
 import fs from 'node:fs';
@@ -87,7 +86,7 @@ import {
   type PanelState,
   type IpcResult,
   type NavigationState,
-  type PermissionRequestState,
+  type PermissionQueueSnapshot,
   type SectionActionResult,
   type SectionState,
   type SessionInfo,
@@ -227,6 +226,14 @@ import {
   hardenContentView,
   hardenWebSession,
 } from './security';
+import {
+  createMemoryPermissionStore,
+  isKnownPermission,
+  isStorableOrigin,
+  PermissionQueue,
+  sanitizeSitePermissions,
+  type PermissionDecisionStore,
+} from './permissions';
 import { ChatWindowHost, type ChatPresentation } from './chat-host/chat-window';
 import { windowOrderBackend } from './window/window-order';
 import { installApplicationMenu } from './menu';
@@ -585,6 +592,7 @@ let appPreferences: AppPreferences = {
   disabledTools: [],
   disabledSkills: [],
   automationSeedVersion: 0,
+  sitePermissions: [],
 };
 let panelState: PanelState = { chatOpen: true, captureOpen: false, chatDock: 'off' };
 let bootThemeResolved: ResolvedTheme = 'dark';
@@ -1346,6 +1354,7 @@ function loadAppPreferences(): AppPreferences {
         raw.automationSeedVersion >= 0
           ? raw.automationSeedVersion
           : 0,
+      sitePermissions: sanitizeSitePermissions(raw.sitePermissions),
     };
   } catch {
     legacyChatModel = null;
@@ -1364,6 +1373,7 @@ function loadAppPreferences(): AppPreferences {
       disabledTools: [],
       disabledSkills: [],
       automationSeedVersion: 0,
+      sitePermissions: [],
     };
   }
 }
@@ -1697,31 +1707,15 @@ function createDockAdapter(): DockAdapter {
   };
 }
 
-interface PendingPermission {
-  callback: (allowed: boolean) => void;
-  key: string;
-  timer: NodeJS.Timeout;
-}
-
 interface PendingConfirmation {
   resolve: (allowed: boolean) => void;
   timer: NodeJS.Timeout;
 }
 
-const pendingPermissions = new Map<string, PendingPermission>();
 const pendingConfirmations = new Map<string, PendingConfirmation>();
 let confirmationCounter = 0;
-const permissionDecisions = new Map<string, boolean>();
-const permissionSessions = new WeakSet<Session>();
-let permissionCounter = 0;
-
-function permissionOrigin(rawUrl: string): string {
-  try {
-    return new URL(rawUrl).origin;
-  } catch {
-    return rawUrl;
-  }
-}
+const permissionQueues = new Map<string, PermissionQueue>();
+let sharedPermissionStore: PermissionDecisionStore | null = null;
 
 function bringChromeToFront(): void {
   if (!win || !chromeView) return;
@@ -1729,16 +1723,53 @@ function bringChromeToFront(): void {
   win.contentView.addChildView(chromeView);
 }
 
-function resolvePermission(id: string, allowed: boolean): boolean {
-  const pending = pendingPermissions.get(id);
-  if (!pending) return false;
-  clearTimeout(pending.timer);
-  pendingPermissions.delete(id);
-  permissionDecisions.set(pending.key, allowed);
-  pending.callback(allowed);
-  chromeView?.webContents.send(EVENTS.permissionResolved, { id, allowed });
-  if (pendingPermissions.size === 0) attachActiveContent(false);
-  return true;
+function permissionPromptActive(): boolean {
+  for (const queue of permissionQueues.values()) {
+    if (!queue.isIdle()) return true;
+  }
+  return false;
+}
+
+function emitPermissionSnapshot(snapshot: PermissionQueueSnapshot): void {
+  if (chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.send(EVENTS.permissionQueue, snapshot);
+  }
+  if (snapshot.current) bringChromeToFront();
+  if (!permissionPromptActive() && pendingConfirmations.size === 0) {
+    attachActiveContent(false);
+  }
+}
+
+function permissionQueueFor(partition: string): PermissionQueue {
+  const existing = permissionQueues.get(partition);
+  if (existing) return existing;
+
+  let store: PermissionDecisionStore;
+  if (partition === SHARED_PARTITION) {
+    if (!sharedPermissionStore) {
+      sharedPermissionStore = createMemoryPermissionStore(appPreferences.sitePermissions, () => {
+        appPreferences.sitePermissions = sharedPermissionStore?.list() ?? [];
+        persistAppPreferences();
+      });
+    }
+    store = sharedPermissionStore;
+  } else {
+    store = createMemoryPermissionStore();
+  }
+
+  const queue = new PermissionQueue({
+    store,
+    emit: (snapshot) => emitPermissionSnapshot(snapshot),
+  });
+  permissionQueues.set(partition, queue);
+  return queue;
+}
+
+function disposePermissionQueue(partition: string): void {
+  const queue = permissionQueues.get(partition);
+  if (!queue) return;
+  queue.dispose();
+  permissionQueues.delete(partition);
 }
 
 function requestConfirmation(
@@ -1765,49 +1796,10 @@ function resolveConfirmation(id: string, allowed: boolean): boolean {
   pendingConfirmations.delete(id);
   pending.resolve(allowed);
   chromeView?.webContents.send(EVENTS.confirmResolved, { id, allowed });
-  if (pendingPermissions.size === 0 && pendingConfirmations.size === 0) {
+  if (!permissionPromptActive() && pendingConfirmations.size === 0) {
     attachActiveContent(false);
   }
   return true;
-}
-
-function installPermissionHandler(target: Session): void {
-  if (permissionSessions.has(target)) return;
-  permissionSessions.add(target);
-
-  target.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    const requestingUrl =
-      typeof details?.requestingUrl === 'string' && details.requestingUrl
-        ? details.requestingUrl
-        : webContents.getURL();
-    const origin = permissionOrigin(requestingUrl);
-    const key = `${origin}|${permission}`;
-    const decision = permissionDecisions.get(key);
-    if (decision !== undefined) {
-      callback(decision);
-      return;
-    }
-    if (!chromeView || !win) {
-      callback(false);
-      return;
-    }
-
-    const id = `permission-${++permissionCounter}`;
-    const timer = setTimeout(() => resolvePermission(id, false), 30_000);
-    pendingPermissions.set(id, { callback, key, timer });
-    const request: PermissionRequestState = {
-      id,
-      permission,
-      origin,
-      requestingUrl,
-    };
-    bringChromeToFront();
-    chromeView.webContents.send(EVENTS.permissionRequest, request);
-  });
-
-  target.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    return permissionDecisions.get(`${permissionOrigin(requestingOrigin)}|${permission}`) ?? false;
-  });
 }
 
 function refreshNavigationState(): void {
@@ -2184,7 +2176,7 @@ function contentViewForActiveDestination(): WebContentsView | null {
 
 function attachActiveContent(focus = true): void {
   if (!win) return;
-  if (!chromePopoverOpen && pendingPermissions.size === 0 && pendingConfirmations.size === 0) {
+  if (!chromePopoverOpen && !permissionPromptActive() && pendingConfirmations.size === 0) {
     lowerChromeBelowContent();
   }
   const target = contentViewForActiveDestination();
@@ -2806,14 +2798,14 @@ async function setAgentProfile(profile: AgentProfile): Promise<void> {
     const oldSession = session.fromPartition(previousPartition);
     await oldSession.clearStorageData().catch(() => undefined);
     await oldSession.clearCache().catch(() => undefined);
+    disposePermissionQueue(previousPartition);
   }
 
   agentProfile = profile;
   agentPartition = agentPartitionFor(profile, createIsolatedId());
 
   if (profile === 'isolated') {
-    hardenWebSession(agentPartition);
-    installPermissionHandler(session.fromPartition(agentPartition));
+    hardenWebSession(agentPartition, permissionQueueFor(agentPartition));
     registerMediaProtocol(session.fromPartition(agentPartition).protocol, () => {
       return backendManager?.getInfo().workspacePath;
     });
@@ -3446,7 +3438,7 @@ function registerIpc(): void {
     chromePopoverOpen = raw;
     if (raw) {
       bringChromeToFront();
-    } else if (pendingPermissions.size === 0 && pendingConfirmations.size === 0) {
+    } else if (!permissionPromptActive() && pendingConfirmations.size === 0) {
       attachActiveContent(false);
     }
     return { ok: true };
@@ -3556,9 +3548,36 @@ function registerIpc(): void {
     if (!id || typeof record.allowed !== 'boolean') {
       return { ok: false, error: 'invalid-input' };
     }
-    return resolvePermission(id, record.allowed)
-      ? { ok: true }
-      : { ok: false, error: 'permission-not-found' };
+    for (const queue of permissionQueues.values()) {
+      if (queue.respond(id, record.allowed)) return { ok: true };
+    }
+    return { ok: false, error: 'permission-not-found' };
+  });
+
+  ipcMain.handle(IPC.permissionDecisionsList, (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    return { ok: true, decisions: sharedPermissionStore?.list() ?? [] };
+  });
+
+  ipcMain.handle(IPC.permissionDecisionsRevoke, (event, raw: unknown) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    const record = raw as Record<string, unknown>;
+    if (!isStorableOrigin(record.origin) || !isKnownPermission(record.permission)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    if (!sharedPermissionStore?.remove(record.origin, record.permission)) {
+      return { ok: false, error: 'not-found' };
+    }
+    return { ok: true, decisions: sharedPermissionStore.list() };
+  });
+
+  ipcMain.handle(IPC.permissionDecisionsClear, (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    sharedPermissionStore?.clear();
+    return { ok: true, decisions: sharedPermissionStore?.list() ?? [] };
   });
 
   ipcMain.handle(IPC.confirmRespond, (event, raw: unknown) => {
@@ -3676,7 +3695,7 @@ function registerIpc(): void {
       const shared = session.fromPartition(SHARED_PARTITION);
       await shared.clearStorageData();
       await shared.clearCache();
-      permissionDecisions.clear();
+      sharedPermissionStore?.clear();
       for (const tab of pageTabs()) tab.view.webContents.reload();
       return { ok: true };
     } catch (error) {
@@ -3722,6 +3741,7 @@ function registerIpc(): void {
         disabledTools: [],
         disabledSkills: [],
         automationSeedVersion: 0,
+        sitePermissions: [],
       } satisfies AppPreferences;
     }
     return appPreferences;
@@ -4498,7 +4518,7 @@ async function createWindow(): Promise<void> {
   chromeView.webContents.on('did-start-loading', () => {
     if (!chromePopoverOpen) return;
     chromePopoverOpen = false;
-    if (pendingPermissions.size === 0 && pendingConfirmations.size === 0) {
+    if (!permissionPromptActive() && pendingConfirmations.size === 0) {
       attachActiveContent(false);
     }
   });
@@ -4508,7 +4528,7 @@ async function createWindow(): Promise<void> {
     reload: () => chromeView?.webContents.reload(),
   });
   wireContentsUnresponsive(chromeView.webContents, 'chrome view');
-  installPermissionHandler(session.fromPartition(SHARED_PARTITION));
+  hardenWebSession(SHARED_PARTITION, permissionQueueFor(SHARED_PARTITION));
 
   const restored = loadBrowserSession();
   const firstPage = createTabRuntime(SHARED_PARTITION, true);
@@ -4609,17 +4629,15 @@ async function createWindow(): Promise<void> {
     captureManager = null;
     mainGlass?.dispose();
     mainGlass = null;
-    for (const pending of pendingPermissions.values()) {
-      clearTimeout(pending.timer);
-      pending.callback(false);
+    for (const partition of [...permissionQueues.keys()]) {
+      disposePermissionQueue(partition);
     }
-    pendingPermissions.clear();
+    sharedPermissionStore = null;
     for (const pending of pendingConfirmations.values()) {
       clearTimeout(pending.timer);
       pending.resolve(false);
     }
     pendingConfirmations.clear();
-    permissionDecisions.clear();
     if (captureView && !captureView.webContents.isDestroyed()) {
       captureView.webContents.close();
     }
@@ -5183,7 +5201,6 @@ if (!app.requestSingleInstanceLock()) {
       });
       signInMonitor.start();
     }
-    hardenWebSession('persist:web');
     backendManager = new BackendManager({
       wsPort: BACKEND_WS_PORT,
       httpPort: BACKEND_HTTP_PORT,

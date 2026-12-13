@@ -169,3 +169,59 @@
   justify-content: center;
   min-height: 240px;
 }
+
+.libraryBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 2px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.viewSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-inset, var(--panel));
+}
+
+.viewSwitch button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.viewSwitch button:hover {
+  background: var(--interactive-hover);
+  color: var(--fg);
+}
+
+.viewActive {
+  background: var(--selection-bg) !important;
+  color: var(--fg) !important;
+}
+
+.libraryMeta {
+  white-space: nowrap;
+}
+
+.vfsState {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.vfsOk {
+  color: var(--success);
+}
+
+.vfsOff {
+  color: var(--warning);
+}

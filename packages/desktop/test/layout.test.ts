@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   CAPTURE_WIDTH,
   CHAT_DOCK_WIDTH,
-  NAV_WIDTH_COLLAPSED,
-  NAV_WIDTH_EXPANDED,
-  SECTION_HEADER_HEIGHT,
   TITLEBAR_HEIGHT,
   TOOLBAR_HEIGHT,
   TRAFFIC_LIGHT_RESERVE_WIDTH,
@@ -22,32 +19,31 @@ import {
 } from '../src/window/layout';
 
 describe('computeLayout', () => {
-  it('keeps the Home chrome budget at the title band plus address row', () => {
+  it('keeps the chrome budget at the title band plus address row', () => {
     expect(TITLEBAR_HEIGHT).toBe(44);
     expect(TOOLBAR_HEIGHT).toBe(TITLEBAR_HEIGHT + 52);
     expect(TRAFFIC_LIGHT_RESERVE_WIDTH).toBeGreaterThanOrEqual(80);
   });
 
-  it('extends the workspace flush from the rail to the window edge', () => {
+  it('extends the workspace flush to both window edges', () => {
     const result = computeLayout({ width: 1280, height: 860 });
 
     expect(result.chrome).toEqual({ x: 0, y: 0, width: 1280, height: 860 });
-    expect(result.section).toBe('home');
-    expect(result.navWidth).toBe(NAV_WIDTH_COLLAPSED);
     expect(result.contentTop).toBe(TOOLBAR_HEIGHT);
     expect(result.chatRect).toBeNull();
     expect(result.content).toEqual({
-      x: NAV_WIDTH_COLLAPSED,
+      x: 0,
       y: TOOLBAR_HEIGHT,
-      width: 1280 - NAV_WIDTH_COLLAPSED,
+      width: 1280,
       height: 860 - TOOLBAR_HEIGHT,
     });
+    expect(result.backdrop).toEqual(result.content);
   });
 
   it('does not reserve width for a floating chat sidecar', () => {
     const result = computeLayout({ width: 1280, height: 860 }, { chatDock: 'floating' });
     expect(result.chatRect).toBeNull();
-    expect(result.content.width).toBe(1280 - NAV_WIDTH_COLLAPSED);
+    expect(result.content.width).toBe(1280);
   });
 
   it('docks the chat flush from the title band to the bottom', () => {
@@ -59,110 +55,34 @@ describe('computeLayout', () => {
       width: CHAT_DOCK_WIDTH,
       height: 860 - TITLEBAR_HEIGHT,
     });
-    expect(result.content.width).toBe(1280 - NAV_WIDTH_COLLAPSED - CHAT_DOCK_WIDTH);
+    expect(result.content.width).toBe(1280 - CHAT_DOCK_WIDTH);
   });
 
-  it('moves the workspace edge when the rail is expanded', () => {
-    const result = computeLayout({ width: 1280, height: 860 }, { navCollapsed: false });
-    expect(result.navWidth).toBe(NAV_WIDTH_EXPANDED);
-    expect(result.content.x).toBe(NAV_WIDTH_EXPANDED);
-    expect(result.content.width).toBe(1280 - NAV_WIDTH_EXPANDED);
-  });
-
-  it('starts section pages directly under the title band', () => {
-    const result = computeLayout(
-      { width: 1280, height: 860 },
-      { section: 'library', navCollapsed: true, chatDock: 'docked' }
-    );
-    expect(result.section).toBe('library');
-    expect(SECTION_HEADER_HEIGHT).toBe(TITLEBAR_HEIGHT);
-    expect(result.contentTop).toBe(TITLEBAR_HEIGHT);
-    expect(result.content.y).toBe(TITLEBAR_HEIGHT);
-    expect(result.content.height).toBe(860 - TITLEBAR_HEIGHT);
-    expect(result.chatRect?.y).toBe(TITLEBAR_HEIGHT);
-  });
-
-  it('narrows the Home content by the capture dock width when open', () => {
+  it('narrows the content by the capture dock width when open', () => {
     const result = computeLayout(
       { width: 1280, height: 860 },
       { chatDock: 'docked', captureOpen: true }
     );
 
-    expect(result.content.width).toBe(1280 - NAV_WIDTH_COLLAPSED - CHAT_DOCK_WIDTH - CAPTURE_WIDTH);
+    expect(result.content.width).toBe(1280 - CHAT_DOCK_WIDTH - CAPTURE_WIDTH);
     expect(result.content.height).toBe(860 - TOOLBAR_HEIGHT);
+    expect(result.backdrop.width).toBe(1280 - CHAT_DOCK_WIDTH);
   });
 
-  it('expands the Home content when the capture panel closes', () => {
-    const closed = computeLayout({ width: 1280, height: 860 }, { chatDock: 'docked' });
-    const open = computeLayout(
-      { width: 1280, height: 860 },
-      { chatDock: 'docked', captureOpen: true }
-    );
-
-    expect(open.content.width).toBe(closed.content.width - CAPTURE_WIDTH);
-    expect(open.content.height).toBe(closed.content.height);
-  });
-
-  it('does not narrow non-Home sections when the capture panel is open', () => {
+  it('ignores the capture panel on internal page tabs', () => {
     const result = computeLayout(
       { width: 1280, height: 860 },
-      { section: 'library', chatDock: 'docked', captureOpen: true }
+      { chatDock: 'docked', captureOpen: true, internalTab: true }
     );
 
-    expect(result.content.width).toBe(1280 - NAV_WIDTH_COLLAPSED - CHAT_DOCK_WIDTH);
+    expect(result.content.width).toBe(1280 - CHAT_DOCK_WIDTH);
   });
 
-  it('clamps content dimensions at zero for tiny windows', () => {
+  it('clamps content and backdrop dimensions at zero for tiny windows', () => {
     const result = computeLayout({ width: 100, height: 40 });
 
-    expect(result.content.x).toBe(NAV_WIDTH_COLLAPSED);
-    expect(result.content.y).toBe(TOOLBAR_HEIGHT);
-    expect(result.content.width).toBe(100 - NAV_WIDTH_COLLAPSED);
-    expect(result.content.height).toBe(0);
-    expect(computeLayout({ width: 40, height: 40 }).content.width).toBe(0);
-  });
-
-  it('covers the Home content rectangle with the backdrop', () => {
-    const result = computeLayout({ width: 1280, height: 860 });
-
-    expect(result.backdrop).toEqual(result.content);
-  });
-
-  it('starts the backdrop under the title band on sections', () => {
-    const result = computeLayout({ width: 1280, height: 860 }, { section: 'library' });
-
-    expect(result.backdrop).toEqual({
-      x: NAV_WIDTH_COLLAPSED,
-      y: TITLEBAR_HEIGHT,
-      width: 1280 - NAV_WIDTH_COLLAPSED,
-      height: 860 - TITLEBAR_HEIGHT,
-    });
-  });
-
-  it('keeps the backdrop under the capture panel but stops at the chat dock', () => {
-    const result = computeLayout(
-      { width: 1280, height: 860 },
-      { chatDock: 'docked', captureOpen: true }
-    );
-
-    expect(result.backdrop).toEqual({
-      x: NAV_WIDTH_COLLAPSED,
-      y: TOOLBAR_HEIGHT,
-      width: 1280 - NAV_WIDTH_COLLAPSED - CHAT_DOCK_WIDTH,
-      height: 860 - TOOLBAR_HEIGHT,
-    });
-    expect(result.backdrop.width).toBe(result.content.width + CAPTURE_WIDTH);
-  });
-
-  it('clamps the backdrop dimensions at zero for tiny windows', () => {
-    const result = computeLayout({ width: 100, height: 40 });
-
-    expect(result.backdrop).toEqual({
-      x: NAV_WIDTH_COLLAPSED,
-      y: TOOLBAR_HEIGHT,
-      width: 100 - NAV_WIDTH_COLLAPSED,
-      height: 0,
-    });
+    expect(result.content).toEqual({ x: 0, y: TOOLBAR_HEIGHT, width: 100, height: 0 });
+    expect(result.backdrop).toEqual({ x: 0, y: TOOLBAR_HEIGHT, width: 100, height: 0 });
   });
 
   it('clamps the dock width to the window width', () => {
@@ -185,13 +105,13 @@ describe('computeCapturePanel', () => {
     expect(computeCapturePanel({ width: 1280, height: 860 }, { chatDock: 'docked' })).toBeNull();
   });
 
-  it('returns null outside Home', () => {
+  it('returns null on internal page tabs', () => {
     expect(
-      computeCapturePanel({ width: 1280, height: 860 }, { section: 'library', captureOpen: true })
+      computeCapturePanel({ width: 1280, height: 860 }, { internalTab: true, captureOpen: true })
     ).toBeNull();
   });
 
-  it('docks flush to the right of Home, left of the chat column', () => {
+  it('docks flush to the right of the page, left of the chat column', () => {
     const result = computeCapturePanel(
       { width: 1280, height: 860 },
       { chatDock: 'docked', captureOpen: true }
@@ -206,14 +126,14 @@ describe('computeCapturePanel', () => {
     expect(result!.x + result!.width).toBe(1280 - CHAT_DOCK_WIDTH);
   });
 
-  it('never overlaps the chat dock or rail and matches the shrunken page width', () => {
+  it('matches the shrunken page width', () => {
     const size = { width: 1280, height: 860 };
     const layout = computeLayout(size, { chatDock: 'docked', captureOpen: true });
     const panel = computeCapturePanel(size, { chatDock: 'docked', captureOpen: true });
     const chatLeft = size.width - CHAT_DOCK_WIDTH;
 
     expect(panel).not.toBeNull();
-    expect(panel!.x).toBe(NAV_WIDTH_COLLAPSED + layout.content.width);
+    expect(panel!.x).toBe(layout.content.width);
     expect(panel!.x + panel!.width).toBe(chatLeft);
   });
 
@@ -237,12 +157,7 @@ describe('computeCapturePanel', () => {
       { chatDock: 'off', captureOpen: true }
     );
 
-    expect(result).toEqual({
-      x: 56,
-      y: TOOLBAR_HEIGHT,
-      width: 44,
-      height: 0,
-    });
+    expect(result).toEqual({ x: 0, y: TOOLBAR_HEIGHT, width: 100, height: 0 });
   });
 
   it('floors fractional window sizes', () => {
@@ -358,19 +273,10 @@ describe('computePermissionBubbleRect', () => {
   });
 
   it('clamps the measured height to the remaining window', () => {
-    const rect = computePermissionBubbleRect({ x: 120, y: 700, width: 380, height: 36 }, 400, {
-      width: 1280,
-      height: 800,
-    });
-    expect(rect.y).toBe(700 + 36 + PERMISSION_BUBBLE_GAP);
-    expect(rect.height).toBe(800 - rect.y);
-  });
-
-  it('returns a zero-height rectangle for zero content', () => {
-    const rect = computePermissionBubbleRect({ x: 120, y: 44, width: 380, height: 36 }, 0, {
+    const rect = computePermissionBubbleRect({ x: 120, y: 800, width: 380, height: 36 }, 200, {
       width: 1280,
       height: 860,
     });
-    expect(rect.height).toBe(0);
+    expect(rect.height).toBe(20);
   });
 });

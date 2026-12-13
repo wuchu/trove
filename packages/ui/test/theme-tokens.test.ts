@@ -72,17 +72,19 @@ describe('theme palettes', () => {
     });
   });
 
-  it('pins the glass tints for both themes', () => {
+  it('pins the clear-glass tints for both themes', () => {
     expect(lightTheme).toMatchObject({
-      GlassChromeTint: '#EFEFEE9C',
+      GlassChromeTint: '#EFEFEE66',
       GlassChatTint: '#EFEFEEB8',
-      GlassEdge: '#FFFFFFB3',
+      GlassAddressTint: '#FFFFFF8C',
+      GlassEdge: '#FFFFFFCC',
       GlassHighlight: '#FFFFFF66',
     });
     expect(darkTheme).toMatchObject({
-      GlassChromeTint: '#1F1F1F9C',
+      GlassChromeTint: '#000000A6',
       GlassChatTint: '#1F1F1FB8',
-      GlassEdge: '#FFFFFF24',
+      GlassAddressTint: '#2E2E2E99',
+      GlassEdge: '#FFFFFF33',
       GlassHighlight: '#FFFFFF1A',
     });
   });
@@ -125,8 +127,13 @@ describe('css variable contract', () => {
 describe('glass surface wiring', () => {
   it('tints the chrome bands only under the window-glass class', () => {
     expect(SHELL_CSS).toContain('body.window-glass #titleband');
-    expect(SHELL_CSS).toContain('body.window-glass #nav-rail');
+    expect(SHELL_CSS).not.toContain('#nav-rail');
     expect(SHELL_CSS).toContain('body.window-glass .tab.active');
+  });
+
+  it('gives the address field a glass chip with an opaque fallback', () => {
+    expect(SHELL_CSS).toContain('body.window-glass #address');
+    expect(SHELL_CSS).toContain('--glass-address-tint');
   });
 
   it('has an opaque reduced-transparency fallback for chrome and chat', () => {

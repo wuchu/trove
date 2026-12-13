@@ -27,8 +27,6 @@ import {
   downloadMedia,
   getSourceDomains,
   listTags,
-  onLibraryToolbarCommand,
-  publishLibraryToolbar,
   reconnectVFS,
   setFileStarred,
 } from '../runtime';
@@ -280,7 +278,7 @@ interface TrashStats {
  * and the live session cockpit stay in the Side Panel.
  */
 export function MediaLibrary({ view = 'active', onViewChange }: MediaLibraryProps) {
-  const { t } = useI18n();
+  const { t, format } = useI18n();
   const isTrash = view === 'trash';
   const [initialView] = useState(loadInitialView);
   const [queryDraft, setQueryDraft] = useState(initialView.rawQuery);
@@ -934,27 +932,6 @@ export function MediaLibrary({ view = 'active', onViewChange }: MediaLibraryProp
 
   const showInitialLoading = (!viewReady || historical.loading) && filteredMedia.length === 0;
 
-  useEffect(() => {
-    void publishLibraryToolbar({
-      ready: true,
-      view,
-      total,
-      trashCount,
-      trashSize: trashStats.size,
-      vfsConnected,
-    }).catch(() => undefined);
-  }, [view, total, trashCount, trashStats.size, vfsConnected]);
-
-  useEffect(
-    () =>
-      onLibraryToolbarCommand((command) => {
-        if (command.type === 'set-view' && command.view !== view) {
-          onViewChange?.(command.view);
-        }
-      }),
-    [onViewChange, view]
-  );
-
   const applyQuery = useCallback((next: string, options: { saveRecent?: boolean } = {}) => {
     setQueryDraft(next);
     setRawQuery(next);
@@ -1072,6 +1049,39 @@ export function MediaLibrary({ view = 'active', onViewChange }: MediaLibraryProp
 
   return (
     <div className={styles.library}>
+      <div className={styles.libraryBar}>
+        <div className={styles.viewSwitch} role="tablist" aria-label={t('shell.libraryView')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isTrash}
+            className={!isTrash ? styles.viewActive : undefined}
+            onClick={() => onViewChange?.('active')}
+          >
+            {t('nav.library')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isTrash}
+            className={isTrash ? styles.viewActive : undefined}
+            onClick={() => onViewChange?.('trash')}
+          >
+            {t('shell.trash')}
+            {trashCount > 0 ? ` (${trashCount})` : ''}
+          </button>
+        </div>
+        <span className={styles.libraryMeta}>{t('shell.totalCount', { count: total })}</span>
+        {isTrash && trashStats.size > 0 && (
+          <span className={styles.libraryMeta}>
+            {t('shell.trashSize', { size: format.bytes(trashStats.size) })}
+          </span>
+        )}
+        <span className={`${styles.vfsState} ${vfsConnected ? styles.vfsOk : styles.vfsOff}`}>
+          {vfsConnected ? t('shell.vfsConnected') : t('shell.vfsDisconnected')}
+        </span>
+      </div>
+
       {isTrash && (
         <div className={styles.header}>
           <Space wrap>

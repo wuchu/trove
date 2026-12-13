@@ -25,6 +25,7 @@ export interface ThemePalette {
   TextLightSolid: string;
   GlassChromeTint: string;
   GlassChatTint: string;
+  GlassAddressTint: string;
   GlassEdge: string;
   GlassHighlight: string;
   fontSize: number;
@@ -54,9 +55,10 @@ export const lightTheme: ThemePalette = {
   Link: '#2C84DC',
   Info: '#2C84DC',
   TextLightSolid: '#FFFFFF',
-  GlassChromeTint: '#EFEFEE9C',
+  GlassChromeTint: '#EFEFEE66',
   GlassChatTint: '#EFEFEEB8',
-  GlassEdge: '#FFFFFFB3',
+  GlassAddressTint: '#FFFFFF8C',
+  GlassEdge: '#FFFFFFCC',
   GlassHighlight: '#FFFFFF66',
   fontSize: 14,
   controlHeight: 32,
@@ -82,9 +84,10 @@ export const darkTheme: ThemePalette = {
   Link: '#E9C7AA',
   Info: '#7FB4E8',
   TextLightSolid: '#1F1F1F',
-  GlassChromeTint: '#1F1F1F9C',
+  GlassChromeTint: '#000000A6',
   GlassChatTint: '#1F1F1FB8',
-  GlassEdge: '#FFFFFF24',
+  GlassAddressTint: '#2E2E2E99',
+  GlassEdge: '#FFFFFF33',
   GlassHighlight: '#FFFFFF1A',
   fontSize: 14,
   controlHeight: 32,
@@ -121,6 +124,7 @@ export const CSS_VAR_MAP = {
   '--text-on-primary': 'TextLightSolid',
   '--glass-chrome-tint': 'GlassChromeTint',
   '--glass-chat-tint': 'GlassChatTint',
+  '--glass-address-tint': 'GlassAddressTint',
   '--glass-edge': 'GlassEdge',
   '--glass-highlight': 'GlassHighlight',
 } satisfies Record<string, PaletteColorKey>;

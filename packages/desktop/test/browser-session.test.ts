@@ -2,42 +2,79 @@ import { describe, expect, it } from 'vitest';
 import { parseBrowserSession, serializeBrowserSession } from '../src/browser/session-store';
 
 describe('browser session store', () => {
-  it('serializes http(s) pages and clamps the active index', () => {
+  it('serializes page and internal entries and clamps the active index', () => {
     expect(
       serializeBrowserSession(
-        ['https://example.com/a', 'file:///tmp/x', 'http://localhost:8080/b'],
+        [
+          { kind: 'page', url: 'https://example.com/a' },
+          { kind: 'page', url: 'file:///tmp/x' },
+          { kind: 'internal', url: 'trove://Library' },
+          { kind: 'internal', url: 'https://not-internal.test/' },
+          { kind: 'page', url: 'http://localhost:8080/b' },
+        ],
         5
       )
     ).toEqual({
-      version: 2,
-      pages: ['https://example.com/a', 'http://localhost:8080/b'],
-      activePageIndex: 1,
+      version: 3,
+      entries: [
+        { kind: 'page', url: 'https://example.com/a' },
+        { kind: 'internal', url: 'trove://library/' },
+        { kind: 'page', url: 'http://localhost:8080/b' },
+      ],
+      activeIndex: 2,
     });
   });
 
-  it('parses valid state and drops unsafe pages', () => {
+  it('upgrades legacy page-only state', () => {
     expect(
       parseBrowserSession({
-        version: 1,
+        version: 2,
         pages: ['https://a.test/', 'javascript:alert(1)', 'https://b.test/'],
         activePageIndex: 9,
       })
     ).toEqual({
-      version: 2,
-      pages: ['https://a.test/', 'https://b.test/'],
-      activePageIndex: 1,
+      version: 3,
+      entries: [
+        { kind: 'page', url: 'https://a.test/' },
+        { kind: 'page', url: 'https://b.test/' },
+      ],
+      activeIndex: 1,
+    });
+  });
+
+  it('round-trips version 3 entries', () => {
+    expect(
+      parseBrowserSession({
+        version: 3,
+        entries: [
+          { kind: 'internal', url: 'trove://start/' },
+          { kind: 'page', url: 'https://a.test/' },
+        ],
+        activeIndex: 0,
+      })
+    ).toEqual({
+      version: 3,
+      entries: [
+        { kind: 'internal', url: 'trove://start/' },
+        { kind: 'page', url: 'https://a.test/' },
+      ],
+      activeIndex: 0,
     });
   });
 
   it('rejects malformed or empty state', () => {
     expect(parseBrowserSession(null)).toBeNull();
     expect(parseBrowserSession({ version: 3, pages: ['https://a.test/'] })).toBeNull();
-    expect(parseBrowserSession({ version: 1, pages: [] })).toBeNull();
-    expect(parseBrowserSession({ version: 1, pages: ['file:///x'] })).toBeNull();
+    expect(parseBrowserSession({ version: 4, pages: ['https://a.test/'] })).toBeNull();
+    expect(parseBrowserSession({ version: 2, pages: [] })).toBeNull();
+    expect(parseBrowserSession({ version: 2, pages: ['file:///x'] })).toBeNull();
   });
 
-  it('caps restored pages at 20', () => {
-    const pages = Array.from({ length: 30 }, (_, index) => `https://example.com/${index}`);
-    expect(serializeBrowserSession(pages, 0).pages).toHaveLength(20);
+  it('caps restored entries at 20', () => {
+    const entries = Array.from({ length: 30 }, (_, index) => ({
+      kind: 'page' as const,
+      url: `https://example.com/${index}`,
+    }));
+    expect(serializeBrowserSession(entries, 0).entries).toHaveLength(20);
   });
 });

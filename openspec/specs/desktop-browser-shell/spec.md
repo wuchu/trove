@@ -1,10 +1,13 @@
 # desktop-browser-shell Specification
 
 ## Purpose
-The desktop application is a single BaseWindow composing a trusted chrome view (left navigation
-rail, top bar, global chat column, modals), page content views (Home), trusted section views, and
-a Home-only capture overlay. Only one content view is attached at a time.
+The desktop application is a single BaseWindow composing a trusted chrome view (title band with
+the tab strip, toolbar, global chat column, modals), page-tab views and trusted internal-page tab
+views, and a capture overlay shown only for page tabs. Only one content view is attached at a
+time.
+
 ## Requirements
+
 ### Requirement: Single-window application shell
 
 The desktop application SHALL launch one main browser window containing the trusted application UI and one active page content view, and MAY additionally create one chat sidecar window (or one docked chat view) for the Copilot surface. The chat host SHALL NOT be a second browser window and SHALL NOT host page content.
@@ -29,38 +32,40 @@ The desktop application SHALL launch one main browser window containing the trus
 
 ### Requirement: View composition
 
-The application SHALL compose its main window from an opaque content backdrop view, a trusted chrome view (full-width title band, left navigation rail, and Home toolbar), page content views, trusted section views, a trusted capture overlay view, a trusted omnibox suggestion overlay view, and a trusted permission bubble overlay view, and SHALL keep only one content view visible at a time. Content views SHALL be attached the first time they are displayed and MAY remain attached while hidden, so that switching content never requires removing and re-adding the target view. The Copilot surface SHALL be composed separately as a trusted chat window or a trusted docked chat `WebContentsView`, not as a column inside the chrome view.
+The application SHALL compose its main window from an opaque content backdrop view, a trusted chrome view (full-width title band with the tab strip and the always-visible address row), one content view per tab (page or internal), a trusted capture overlay view, a trusted omnibox suggestion overlay view, and a trusted permission bubble overlay view, and SHALL keep only one content view visible at a time. Content views SHALL be attached the first time they are displayed and MAY remain attached while hidden, so that switching tabs never requires removing and re-adding the target view. The Copilot surface SHALL be composed separately as a trusted chat window or a trusted docked chat view.
 
 #### Scenario: Create the standard views
 
 - **WHEN** the browser window is created
-- **THEN** the application SHALL create an opaque backdrop view beneath the chrome view and all content views, covering the content rectangle from the title band down, inset by the navigation rail on the left and stopping at the docked chat column's left edge on the right
+- **THEN** the application SHALL create an opaque backdrop view beneath the chrome view and all content views, covering the content rectangle below the address row and stopping at the docked chat column's left edge on the right
 - **AND** the backdrop color SHALL follow the resolved application theme
 - **AND** the application SHALL create a trusted chrome view using the application UI partition
 - **AND** the chrome view SHALL render the title band at the window's top edge and SHALL NOT host the Copilot chat
-- **AND** it SHALL create at least one page content view using the shared web partition
-- **AND** section views SHALL be created on demand the first time a navigation destination is opened, using the trusted app partition
-- **AND** the capture overlay view SHALL be created on demand using the trusted application UI partition
-- **AND** the omnibox suggestion overlay view SHALL be prepared before first use using the trusted application UI partition and reused for subsequent suggestions
-- **AND** the permission bubble overlay view SHALL be prepared before first use using the trusted application UI partition and reused for subsequent requests
-- **AND** the chat host SHALL be created on demand using the trusted application UI partition
+- **AND** it SHALL create at least one tab content view using the partition of that tab's kind
+- **AND** internal tab views SHALL be created when their route opens, using the trusted application partition
+- **AND** the capture overlay, omnibox suggestion overlay, permission bubble overlay, and chat host SHALL be created on demand using the trusted application UI partition
 
 #### Scenario: Resize the window
 
-- **WHEN** the window is resized, the navigation rail is collapsed or expanded, or a Chat/Capture panel is toggled
-- **THEN** the application SHALL recompute the backdrop, active content view, capture overlay, omnibox suggestion overlay, and permission bubble overlay bounds from the current destination, rail state, panel state, and address-field rectangle
+- **WHEN** the window is resized or a Chat/Capture panel is toggled
+- **THEN** the application SHALL recompute the backdrop, active content view, capture overlay, omnibox suggestion overlay, and permission bubble overlay bounds from the active tab kind, panel state, and address-field rectangle
 - **AND** when the chat is floating, the backdrop and content view SHALL NOT reserve chat width
 - **AND** when the chat is docked, the backdrop and content view SHALL reserve 400px on the right
 
 #### Scenario: Switch between page tabs and sections
 
-- **WHEN** the user activates a page tab while Home is active, or selects a non-Home destination in the rail
+- **WHEN** the user activates any tab
 - **THEN** the application SHALL hide the previous content view and reveal the requested view
-- **AND** the requested view SHALL have been attached the first time it was displayed and SHALL NOT be removed from and re-added to the window by the switch
+- **AND** the requested view SHALL have been attached the first time it was displayed and SHALL NOT be removed from and re-added by the switch
 - **AND** the hidden view SHALL retain its state
-- **AND** an open capture overlay SHALL remain above the newly revealed content view and SHALL be shown only while Home is active
-- **AND** the omnibox suggestion overlay SHALL be hidden while a non-Home destination is active
-- **AND** the permission bubble overlay SHALL be hidden while a non-Home destination is active
+- **AND** an open capture overlay SHALL remain visible only while the active tab is a page tab
+- **AND** the omnibox suggestion and permission bubble overlays SHALL be hidden when the active tab is internal
+
+#### Scenario: Replace a tab's view at a trust boundary
+
+- **WHEN** a tab navigates across the page/internal boundary
+- **THEN** the application SHALL attach the replacement view below the overlays, hide the previous view, and destroy the previous view's web contents
+- **AND** the tab SHALL keep its identity and position in the strip
 
 ### Requirement: Permission bubble renders above content without owning the page
 
@@ -98,46 +103,58 @@ The permission bubble SHALL render in its own trusted overlay view positioned di
 
 ### Requirement: Navigation identity and controls
 
-The application SHALL keep the address bar in sync with the active page tab while Home is active, SHALL display `about:blank` whenever the active page tab has no committed web URL or is showing the built-in start page, SHALL resolve user submissions into a URL, a search query, or the built-in start page, and SHALL hide the address bar, omnibox suggestion overlay, and page-history controls while a non-Home section is active.
+The application SHALL keep the address bar in sync with the active tab for every tab kind. For a page tab it SHALL display the committed web URL, or `about:blank` when no web URL is committed. For an internal tab it SHALL display the canonical `trove://` route. It SHALL resolve user submissions into a URL, a search query, or an internal route, and SHALL keep the address bar, omnibox suggestion overlay, and page-history controls available for every tab.
 
 #### Scenario: Page navigates
 
-- **WHEN** the active page view finishes a navigation to web content
+- **WHEN** the active page tab finishes a navigation to web content
 - **THEN** the address bar SHALL show the committed URL
 - **AND** the application UI SHALL show the page title when available
 
 #### Scenario: Blank or start page identity
 
-- **WHEN** the active page tab shows the built-in start page or has no committed web URL
+- **WHEN** the active page tab has no committed web URL
 - **THEN** the address bar SHALL show `about:blank`
+
+#### Scenario: Internal page identity
+
+- **WHEN** the active tab is an internal page
+- **THEN** the address bar SHALL show that page's canonical `trove://` route
+- **AND** the page title SHALL follow the localized route title
 
 #### Scenario: User submits a URL
 
 - **WHEN** the user enters an address and confirms while a page tab is active
-- **THEN** the active page tab SHALL navigate to that address
+- **THEN** the active tab SHALL navigate to that address
+
+#### Scenario: User submits an internal route
+
+- **WHEN** the user enters a `trove://` route and confirms
+- **THEN** the active tab SHALL become an internal tab showing that route
+- **AND** the address bar SHALL show the canonical route
 
 #### Scenario: User submits `about:blank`
 
-- **WHEN** the user enters `about:blank` and confirms while Home is active
-- **THEN** the target page tab SHALL open the built-in start page
+- **WHEN** the user enters `about:blank` and confirms
+- **THEN** the tab SHALL show the start page
 - **AND** the application SHALL NOT report a blocked or unsupported address
 
 #### Scenario: User submits a search phrase
 
-- **WHEN** the user enters a value that does not resolve to a URL and confirms while a page tab is active
-- **THEN** the active page tab SHALL navigate to the configured search engine's results for that value
+- **WHEN** the user enters a value that does not resolve to a URL or internal route and confirms
+- **THEN** the active tab SHALL navigate to the configured search engine's results for that value
 
 #### Scenario: Suggestion overlay on Home
 
-- **WHEN** the address field is focused on Home and suggestions are available
+- **WHEN** the address field is focused and suggestions are available
 - **THEN** the omnibox suggestion overlay SHALL appear below the address field
-- **AND** the page content view bounds SHALL remain unchanged
+- **AND** the active content view bounds SHALL remain unchanged
 
 #### Scenario: A non-Home section is active
 
-- **WHEN** the active destination is 媒体库 or 设置
-- **THEN** the address bar, omnibox suggestion overlay, page-tab strip, and back/forward/reload/stop controls SHALL NOT be shown
-- **AND** the section surface SHALL own its own internal controls
+- **WHEN** the active tab is an internal page
+- **THEN** the address bar, omnibox suggestion overlay, page-history controls, and tab strip SHALL remain shown
+- **AND** the internal page SHALL own its own in-page controls
 
 ### Requirement: Web downloads use the platform save dialog
 
@@ -163,7 +180,7 @@ The desktop application SHALL NOT maintain an in-application download manager, d
 
 ### Requirement: Untrusted content isolation
 
-Page views SHALL render untrusted sites without Node.js, preload scripts, or direct IPC access. Trusted section views MAY use an app-approved preload and SHALL be restricted to application-owned routes.
+Page views SHALL render untrusted sites without Node.js, preload scripts, or direct IPC access. Internal tab views MAY use an app-approved preload and SHALL be restricted to application-owned `trove://` routes.
 
 #### Scenario: Create a page content view
 
@@ -173,7 +190,7 @@ Page views SHALL render untrusted sites without Node.js, preload scripts, or dir
 
 #### Scenario: Create a section view
 
-- **WHEN** the application creates a section view
+- **WHEN** the application creates an internal tab
 - **THEN** it SHALL use the trusted app partition and app-approved preload
 - **AND** it SHALL NOT navigate to arbitrary web URLs
 
@@ -182,22 +199,36 @@ Page views SHALL render untrusted sites without Node.js, preload scripts, or dir
 - **WHEN** a site in a page view attempts to access Node.js or the application IPC bridge
 - **THEN** the access SHALL fail
 
+#### Scenario: Page content navigates to an internal route
+
+- **WHEN** a page view attempts to navigate to a `trove://` address
+- **THEN** the page view SHALL NOT load the internal page
+- **AND** the application SHALL open that route in a new internal tab
+
 ### Requirement: Popup and new-window handling
 
 The application SHALL control how pages open new windows and SHALL NOT create a Node-enabled window from page content.
 
 #### Scenario: Page requests a popup
+
 - **WHEN** a page requests a new window
-- **THEN** the application SHALL either open the request in a new content view or deny it
+- **THEN** the application SHALL either open the request in a new page tab or deny it
 - **AND** it SHALL NOT create a window with Node.js integration
 
+#### Scenario: Popup targets an internal route
+
+- **WHEN** a page requests a window for a `trove://` address
+- **THEN** the application SHALL deny the window request
+- **AND** it MAY instead open the route in a new internal tab
+
 #### Scenario: Page attempts to attach a webview
+
 - **WHEN** a page attempts to attach a webview element
 - **THEN** the application SHALL deny the attachment
 
 ### Requirement: View lifecycle and shortcuts
 
-The application SHALL support hiding and revealing page and section views without losing state, SHALL keep page and section views alive while they are not visible, SHALL destroy page views explicitly when their tab is closed, SHALL replace the closed sole content page tab with a new start-page tab, and SHALL keep application shortcuts available while a content view has focus.
+The application SHALL support hiding and revealing tab views without losing state, SHALL keep hidden tab views alive, SHALL destroy a tab's view when that tab is closed, SHALL replace a closed sole tab with a start-page tab, and SHALL keep application shortcuts available while a content view has focus.
 
 #### Scenario: AI-owned page tab runs in the background
 
@@ -207,25 +238,24 @@ The application SHALL support hiding and revealing page and section views withou
 
 #### Scenario: Section view remains alive
 
-- **WHEN** the user switches away from a section destination
-- **THEN** the section view SHALL remain alive while hidden
-- **AND** reopening the destination SHALL show the existing view without recreating it
+- **WHEN** the user switches to another tab
+- **THEN** the internal tab's view SHALL remain alive while hidden
+- **AND** returning to it SHALL NOT reload the page
 
 #### Scenario: Close a page tab
 
-- **WHEN** a page tab is closed
+- **WHEN** a page or internal tab is closed
 - **THEN** the application SHALL destroy its webContents
-- **AND** section views SHALL NOT be closed by page-tab actions
+- **AND** backend work SHALL continue as defined by `desktop-internal-pages`
 
 #### Scenario: Close the sole content page tab
 
-- **WHEN** the only page tab does not show the start page
-- **THEN** the tab SHALL offer a close control
-- **AND** closing it SHALL open a new start-page tab and make it active
+- **WHEN** the only tab does not show the start page
+- **THEN** closing it SHALL open a new start-page tab and make it active
 
 #### Scenario: Sole start-page tab
 
-- **WHEN** the only page tab shows the start page
+- **WHEN** the only tab shows the start page
 - **THEN** the tab SHALL NOT offer a close control
 - **AND** close shortcuts SHALL leave it open
 
@@ -236,7 +266,7 @@ The application SHALL support hiding and revealing page and section views withou
 
 ### Requirement: Collapsible side panels
 
-The application SHALL provide a global Chat surface whose visibility is controlled by a Chat toggle rendered at the trailing edge of the title band, and a right Capture panel that exists only within Home and is controlled from Home's toolbar. The Capture panel SHALL be a single global dock whose content is the active page tab's capture state; it SHALL re-target when the active page tab changes. The Chat surface SHALL float as a sidecar window in windowed mode, except when it is docked because the window is fullscreen or there is insufficient space to its right. In floating mode the Chat surface SHALL NOT resize the content view. In docked mode the Chat surface SHALL occupy a 400px right column and SHALL resize the content view by 400px. The Capture panel SHALL start below the Home toolbar, SHALL be 320 pixels wide, SHALL resize the Home content view by the same width, and SHALL sit immediately left of the docked Chat column when docked or extend to the window's right edge when the Chat surface is floating. The Chat, Capture, and rail state SHALL persist across restarts.
+The application SHALL provide a global Chat surface controlled by a Chat toggle at the trailing edge of the title band, and a right Capture panel that exists only while a page tab is active and is controlled from the toolbar. The Capture panel SHALL be a single global dock whose content is the active page tab's capture state; it SHALL re-target when the active page tab changes and SHALL be hidden while an internal tab is active. The Chat surface SHALL float as a sidecar window in windowed mode, except when it is docked because the window is fullscreen or there is insufficient space to its right. In floating mode the Chat surface SHALL NOT resize the content view. In docked mode the Chat surface SHALL occupy a 400px right column and SHALL resize the content view by 400px. The Capture panel SHALL start below the address row, SHALL be 320 pixels wide, SHALL resize the page content view by the same width, and SHALL sit immediately left of the docked Chat column when docked or extend to the window's right edge when the Chat surface is floating. The Chat and Capture states SHALL persist across restarts.
 
 #### Scenario: Default layout
 
@@ -248,33 +278,38 @@ The application SHALL provide a global Chat surface whose visibility is controll
 
 - **WHEN** the user activates the Chat toggle in the title band while the chat floats
 - **THEN** the sidecar window SHALL open or close
-- **AND** the content region of the active destination SHALL NOT change width
+- **AND** the content region of the active tab SHALL NOT change width
 
 #### Scenario: Toggle the Chat surface while docked
 
 - **WHEN** the user activates the Chat toggle in the title band while the chat is docked
 - **THEN** the docked column SHALL collapse or expand
-- **AND** the content region of the active destination SHALL expand or contract by 400px
+- **AND** the content region of the active tab SHALL expand or contract by 400px
 
 #### Scenario: Toggle the Capture panel
 
-- **WHEN** the user activates the Capture toggle in Home
+- **WHEN** the user activates the Capture toggle while a page tab is active
 - **THEN** the right Capture panel SHALL collapse or expand
-- **AND** the Home content view SHALL contract/expand by the panel width
-- **AND** the expanded panel SHALL remain anchored to the right edge of the Home content area
-- **AND** the Capture toggle SHALL NOT be shown while a non-Home destination is active
+- **AND** the page content view SHALL contract/expand by the panel width
+- **AND** the expanded panel SHALL remain anchored to the right edge of the content area
+
+#### Scenario: Internal tab hides the capture panel
+
+- **WHEN** the active tab is an internal page
+- **THEN** the Capture panel SHALL be hidden and the Capture toggle SHALL be unavailable
+- **AND** the panel's open state SHALL be preserved for the next page tab
 
 #### Scenario: Capture panel sits between the page and a docked Chat
 
-- **WHEN** the Chat is docked and the Capture panel is open in Home
+- **WHEN** the Chat is docked and the Capture panel is open
 - **THEN** the Capture panel SHALL occupy the rightmost 320 pixels of the content region
 - **AND** the Chat column SHALL remain immediately to its right
 - **AND** neither panel SHALL overlap the page view
 
 #### Scenario: Capture panel fills the edge when the Chat is floating or closed
 
-- **WHEN** the Chat is floating or closed and the Capture panel is open in Home
-- **THEN** the Capture panel SHALL extend from the Home content top to the window's right edge
+- **WHEN** the Chat is floating or closed and the Capture panel is open
+- **THEN** the Capture panel SHALL extend from the content top to the window's right edge
 
 #### Scenario: Capture panel stays above content and below modals
 
@@ -292,31 +327,11 @@ The application SHALL provide a global Chat surface whose visibility is controll
 #### Scenario: Persist panel and rail state
 
 - **WHEN** the application restarts
-- **THEN** the last open/closed state of the Chat surface, the Capture panel, and the rail collapsed state SHALL be restored
-
-### Requirement: Home toolbar tools menu
-
-The Home toolbar SHALL group find and zoom actions into a single tools menu instead of inline controls.
-
-#### Scenario: Open the tools menu
-
-- **WHEN** the user opens the Home toolbar tools menu
-- **THEN** it SHALL list 页内查找, 缩小, 重置缩放 with the current zoom percentage, and 放大 in that order
-- **AND** each item SHALL show its keyboard shortcut
-
-#### Scenario: Open find from the tools menu
-
-- **WHEN** the user chooses 页内查找
-- **THEN** the find bar SHALL open with its input focused
-
-#### Scenario: Change zoom from the tools menu
-
-- **WHEN** the user chooses 缩小, 重置缩放, or 放大
-- **THEN** the active page zoom SHALL change exactly as the corresponding keyboard shortcut does
+- **THEN** the last open/closed state of the Chat surface and the Capture panel SHALL be restored
 
 ### Requirement: Tools menu renders above content
 
-While the Home toolbar tools menu is open, the trusted chrome surface SHALL be layered above the active page, the Capture panel, and a docked Chat column, and the chrome background outside its own controls SHALL be transparent so the covered content remains visible around the menu.
+While the toolbar tools menu is open, the trusted chrome surface SHALL be layered above the active page or internal page, the Capture panel, and a docked Chat column, and the chrome background outside its own controls SHALL be transparent so the covered content remains visible around the menu.
 
 #### Scenario: Open over an opaque web page
 
@@ -336,27 +351,11 @@ While the Home toolbar tools menu is open, the trusted chrome surface SHALL be l
 - **WHEN** the user chooses an item, presses Escape, or clicks outside the menu
 - **THEN** the menu SHALL close
 - **AND** the content views SHALL be restored above the chrome surface
-- **AND** subsequent pointer input SHALL reach the page
-
-### Requirement: Home toolbar trailing controls
-
-The Home toolbar SHALL place the Capture activity indicator immediately before the tools trigger, and the tools trigger SHALL be the trailing-most toolbar control, aligned to the toolbar row's trailing edge.
-
-#### Scenario: Trailing order
-
-- **WHEN** the Home toolbar renders at any window width
-- **THEN** the Capture activity indicator SHALL appear immediately to the left of the 更多 trigger
-- **AND** the 更多 trigger SHALL be the last control in the row with no control after it
-- **AND** the address field SHALL absorb the remaining width
-
-#### Scenario: Docked Chat trailing edge
-
-- **WHEN** the Chat is docked and the Home toolbar renders
-- **THEN** the 更多 trigger SHALL sit at the toolbar row's trailing edge, which ends at the docked Chat column
+- **AND** subsequent pointer input SHALL reach the active content
 
 ### Requirement: Capture activity indicator
 
-The Home Capture toggle SHALL render as a red status dot instead of an icon. The dot SHALL blink while the active page tab has an active capture session and SHALL remain static otherwise, including when only other tabs are capturing. Clicking the dot SHALL continue to toggle the Capture panel exactly as the previous Capture toggle did.
+The toolbar Capture toggle SHALL render as a red status dot instead of an icon. The dot SHALL blink while the active page tab has an active capture session and SHALL remain static otherwise, including when only other tabs are capturing. Clicking the dot SHALL toggle the Capture panel.
 
 #### Scenario: The active tab is being captured
 
@@ -373,12 +372,12 @@ The Home Capture toggle SHALL render as a red status dot instead of an icon. The
 
 - **WHEN** capture sessions are active only on other tabs
 - **THEN** the dot SHALL render as a static red dot
-- **AND** the tab strip and rail badge SHALL identify the capturing tabs
+- **AND** the tab strip SHALL identify the capturing tabs
 
 #### Scenario: Toggle the Capture panel from the dot
 
-- **WHEN** the user clicks the dot
-- **THEN** the Capture panel SHALL collapse or expand exactly as the previous Capture toggle did
+- **WHEN** the user clicks the dot while a page tab is active
+- **THEN** the Capture panel SHALL collapse or expand
 - **AND** the dot's capture-state indication SHALL NOT change because of the click
 
 #### Scenario: Chrome surface reload while capturing
@@ -394,7 +393,7 @@ The Home Capture toggle SHALL render as a red status dot instead of an icon. The
 
 ### Requirement: Transparent chrome surface without repaint flashes
 
-The trusted chrome surface SHALL render transparent outside the regions it paints itself (title band, Home toolbar, navigation rail, and modal layers) at all times, not only while the tools menu is open. Opening or closing the tools menu SHALL change view stacking only and SHALL NOT produce a full-window flash of the chrome surface background.
+The trusted chrome surface SHALL render transparent outside the regions it paints itself (title band, address row, and modal layers) at all times, not only while the tools menu is open. Opening or closing the tools menu SHALL change view stacking only and SHALL NOT produce a full-window flash of the chrome surface background.
 
 #### Scenario: Open the tools menu over an opaque page
 
@@ -407,8 +406,8 @@ The trusted chrome surface SHALL render transparent outside the regions it paint
 
 - **WHEN** no chrome popover is open
 - **THEN** the chrome surface SHALL remain transparent outside its painted regions
-- **AND** the title band, Home toolbar, and navigation rail SHALL paint their own theme backgrounds
-- **AND** the transparent area SHALL be backed by the content backdrop or by trusted content, section, Capture, or docked Chat views so no uncomposited or desktop-exposing surface is visible
+- **AND** the title band and address row SHALL paint their own theme backgrounds
+- **AND** the transparent area SHALL be backed by the content backdrop or by trusted page, internal page, Capture, or docked Chat views so no uncomposited or desktop-exposing surface is visible
 
 #### Scenario: Modal backdrop stays opaque
 
@@ -418,38 +417,43 @@ The trusted chrome surface SHALL render transparent outside the regions it paint
 
 ### Requirement: Gap-free content presentation
 
-The window SHALL NOT expose the desktop through the content rectangle during launch, page-tab switching, or section switching. The content backdrop SHALL be present before any renderer paints, content views SHALL have a transparent view background until their document paints, and revealing a content view SHALL NOT require destroying its compositor surface.
+The window SHALL NOT expose the desktop through the content rectangle during launch, tab switching, or trust-boundary view replacement. The content backdrop SHALL be present before any renderer paints, content views SHALL have a transparent view background until their document paints, and revealing a content view SHALL NOT require destroying its compositor surface.
 
 #### Scenario: Cold start with glass active
 
 - **WHEN** the application launches with native glass active
 - **THEN** the content rectangle SHALL show the theme-colored backdrop from the first visible frame
 - **AND** no frame of the launch sequence SHALL show the desktop through the content rectangle or the chrome bands
-- **AND** the window SHALL become visible only after the chrome view has painted (see the window reveal requirement in `desktop-app-runtime`)
+- **AND** the window SHALL become visible only after the chrome view has painted
 
 #### Scenario: Page-tab switch
 
-- **WHEN** the user activates a page tab that was displayed before
+- **WHEN** the user activates a tab that was displayed before
 - **THEN** the previous view SHALL be hidden and the requested view revealed without removing and re-adding it
 - **AND** the requested view's last painted frame SHALL appear without an intervening transparent or surface-colored frame
 - **AND** while a newly created tab is still loading, the content rectangle SHALL show the backdrop instead of the desktop
 
 #### Scenario: First section visit
 
-- **WHEN** the user opens a section destination for the first time
-- **THEN** the content rectangle SHALL show the backdrop until the section document paints
+- **WHEN** the user opens an internal route for the first time
+- **THEN** the content rectangle SHALL show the backdrop until the page document paints
 - **AND** no intermediate frame SHALL show the desktop
-- **AND** the section view SHALL still be created on demand and remain alive after the user switches away
 
 #### Scenario: Repeated section switch
 
-- **WHEN** the user switches between Home and a previously visited section
+- **WHEN** the user switches between internal tabs
 - **THEN** the destination SHALL appear without a desktop-exposing or full-surface flash
 - **AND** the destination view SHALL NOT be recreated
 
+#### Scenario: Trust-boundary replacement
+
+- **WHEN** a tab's view is replaced at the page/internal boundary
+- **THEN** the backdrop SHALL cover the content rectangle until the replacement paints
+- **AND** no frame SHALL show the previous document after the replacement is committed
+
 #### Scenario: Overlays survive a switch
 
-- **WHEN** a content switch happens while the Capture panel, omnibox suggestions, or docked Chat is present
+- **WHEN** a tab switch happens while the Capture panel, omnibox suggestions, or docked Chat is present
 - **THEN** each of those surfaces SHALL remain above the active content view after the switch
 - **AND** the backdrop SHALL NOT paint over the docked Chat column's glass region
 
@@ -467,28 +471,65 @@ The window SHALL NOT expose the desktop through the content rectangle during lau
 
 ### Requirement: Per-tab capture indicators
 
-The shell SHALL indicate capture activity per tab and across destinations.
+The shell SHALL indicate capture activity on the capturing tab.
 
 #### Scenario: Tab strip indicator
 
 - **WHEN** a page tab has an active capture session
-- **THEN** that tab's entry in the Home tab strip SHALL show a capture indicator
+- **THEN** that tab's entry in the tab strip SHALL show a capture indicator
 - **AND** tabs without an active session SHALL NOT show it
+- **AND** internal tabs SHALL NOT show a capture indicator
 
 #### Scenario: Global background-capture badge
 
-- **WHEN** one or more tabs are capturing and the active destination is not Home
-- **THEN** the navigation rail's Home destination SHALL show a badge with the number of capturing tabs
+- **WHEN** one or more tabs are capturing while a non-capturing tab is active
+- **THEN** the tab strip SHALL mark every capturing tab
+- **AND** no separate global capture badge SHALL be shown elsewhere
 
 #### Scenario: Badge activation
 
-- **WHEN** the user activates the background-capture badge
-- **THEN** the application SHALL switch to Home
-- **AND** the Capture panel SHALL open
+- **WHEN** the user activates a capturing tab
+- **THEN** that tab SHALL become active
 - **AND** no capture session SHALL be stopped
 
 #### Scenario: Badge disappears at zero
 
 - **WHEN** the last capturing tab stops or closes
-- **THEN** the rail badge SHALL disappear
+- **THEN** no tab SHALL show a capture indicator
 
+### Requirement: Toolbar tools menu
+
+The toolbar SHALL group find and zoom actions into a single tools menu instead of inline controls.
+
+#### Scenario: Open the tools menu
+
+- **WHEN** the user opens the toolbar tools menu
+- **THEN** it SHALL list 页内查找, 缩小, 重置缩放 with the current zoom percentage, and 放大 in that order
+- **AND** each item SHALL show its keyboard shortcut
+
+#### Scenario: Open find from the tools menu
+
+- **WHEN** the user chooses 页内查找
+- **THEN** the find bar SHALL open with its input focused
+- **AND** find SHALL work on page and internal tabs
+
+#### Scenario: Change zoom from the tools menu
+
+- **WHEN** the user chooses 缩小, 重置缩放, or 放大
+- **THEN** the active tab's zoom SHALL change exactly as the corresponding keyboard shortcut does
+
+### Requirement: Toolbar trailing controls
+
+The toolbar SHALL place the Capture activity indicator immediately before the tools trigger, and the tools trigger SHALL be the trailing-most toolbar control, aligned to the toolbar row's trailing edge.
+
+#### Scenario: Trailing order
+
+- **WHEN** the toolbar renders at any window width
+- **THEN** the Capture activity indicator SHALL appear immediately to the left of the 更多 trigger
+- **AND** the 更多 trigger SHALL be the last control in the row with no control after it
+- **AND** the address field SHALL absorb the remaining width
+
+#### Scenario: Docked Chat trailing edge
+
+- **WHEN** the Chat is docked and the toolbar renders
+- **THEN** the 更多 trigger SHALL sit at the toolbar row's trailing edge, which ends at the docked Chat column

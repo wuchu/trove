@@ -8,9 +8,11 @@ provider and model, one or more triggers, an enabled flag, and a fixed workspace
 policy. Schedule triggers (interval or daily) and the `file:captured` event trigger start
 unattended runs whose messages and turns land in the task's bound thread, so existing chat
 history, tool timeline, and streaming UI are reused while the user's active thread is left
-untouched. The module ships its own typed IPC surface and a 自动任务 section in the desktop rail,
-and does not change the deterministic media-archive pipeline.
+untouched. The module ships its own typed IPC surface and a `trove://automations/` page; scheduling and
+execution are backend-owned, and it does not change the deterministic media-archive pipeline.
+
 ## Requirements
+
 ### Requirement: Default media automation tasks
 
 The application SHALL seed two standard automation tasks, 自动打标签 and 自动重命名, the first time a usable AI provider and model are available. Both tasks SHALL be bound to the `file:captured` event trigger, enabled by default, and created through the normal automation task store so they have bound chat threads, run history, and the same edit, disable, rename, and run actions as user-created tasks. Neither default task SHALL be deletable.
@@ -191,17 +193,17 @@ An automation run SHALL start only when no blocking agent run exists. When a tri
 
 ### Requirement: Automation task surface
 
-The desktop rail SHALL include a 自动任务 destination. Its page SHALL list automation tasks with name, prompt summary, provider and model, trigger summary, enabled switch, last run time and status, and actions to run now, open conversation, edit, and delete. Seeded default tasks SHALL appear as ordinary rows with the same controls except delete: the page SHALL identify them as defaults and SHALL NOT offer a delete action for them. The page SHALL provide a create flow. When no task exists, it SHALL show an empty state that explains how to create the first task; when defaults were seeded, they SHALL be listed instead of the empty state. Opening a task's conversation SHALL switch the chat to that task's thread.
+The desktop application SHALL provide the automation task surface at `trove://automations/`. Its page SHALL list automation tasks with name, prompt summary, provider and model, trigger summary, enabled switch, last run time and status, and actions to run now, open conversation, edit, and delete. Seeded default tasks SHALL appear as ordinary rows with the same controls except delete: the page SHALL identify them as defaults and SHALL NOT offer a delete action for them. The page SHALL provide a create flow. When no task exists, it SHALL show an empty state that explains how to create the first task; when defaults were seeded, they SHALL be listed instead of the empty state. Opening a task's conversation SHALL switch the chat to that task's thread. Task scheduling and execution SHALL remain backend-owned and SHALL NOT depend on the page being open.
 
 #### Scenario: List tasks
 
-- **WHEN** the user opens 自动任务
+- **WHEN** the user opens `trove://automations/`
 - **THEN** every persisted task, including seeded defaults, SHALL be listed with its trigger summary and last run status
 - **AND** disabled tasks SHALL be visually distinguishable
 
 #### Scenario: Protected row actions
 
-- **WHEN** the 自动任务 page renders a seeded default task
+- **WHEN** the automations page renders a seeded default task
 - **THEN** the row SHALL show a default marker
 - **AND** it SHALL NOT offer a delete action
 - **AND** run now, open conversation, edit, rename, and disable SHALL remain available
@@ -222,6 +224,18 @@ The desktop rail SHALL include a 自动任务 destination. Its page SHALL list a
 
 - **WHEN** no automation task exists because seeding has not run
 - **THEN** the page SHALL show an empty state that explains how to create the first task
+
+#### Scenario: Page closed during a run
+
+- **WHEN** the user closes the automations tab while a task is running
+- **THEN** the run SHALL continue in the backend
+- **AND** reopening the page SHALL show the current status and result
+
+#### Scenario: Multiple instances share backend state
+
+- **WHEN** two automations tabs are open
+- **THEN** both SHALL show the same backend task list and status
+- **AND** an action taken in one SHALL be reflected in the other
 
 ### Requirement: Automation IPC surface
 
@@ -265,4 +279,3 @@ The 自动任务 task editor SHALL warn when the selected provider model does no
 - **WHEN** `process_media` fails to classify or rename with a model that appears text-only
 - **THEN** the tool result SHALL include a reason that points to choosing an image-capable model
 - **AND** the task SHALL remain enabled for later runs
-

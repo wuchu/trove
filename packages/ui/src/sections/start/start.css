@@ -1,0 +1,91 @@
+.start-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.start-inner {
+  width: 100%;
+  max-width: 620px;
+  padding: 0 8px 48px;
+}
+
+.start-brand {
+  margin: 0 0 6px;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.start-search {
+  display: flex;
+  gap: 8px;
+  margin: 18px 0 6px;
+}
+
+.start-search .ant-input-affix-wrapper,
+.start-search .ant-btn {
+  border-radius: 999px;
+}
+
+.start-search .ant-input-affix-wrapper {
+  flex: 1 1 auto;
+}
+
+.start-error {
+  margin: 0 0 12px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.start-heading {
+  margin: 32px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.start-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.start-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--fg);
+  font-size: 14px;
+  text-decoration: none;
+  transition:
+    background 120ms ease,
+    transform 120ms ease;
+}
+
+.start-shortcut:hover {
+  background: var(--interactive-hover);
+  transform: translateY(-1px);
+}
+
+.start-shortcut:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.start-shortcut-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--selection-bg);
+  font-size: 17px;
+}

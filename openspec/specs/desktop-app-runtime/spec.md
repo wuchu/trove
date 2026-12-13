@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change add-capture-browser. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Single-step launch
 
 The desktop application SHALL start its embedded backend and capture services automatically so that the user does not need a terminal, a separate service, or manual startup.
@@ -263,7 +265,7 @@ The main window SHALL be created hidden and SHALL become visible only after the 
 - **THEN** the window SHALL be created with `show: false`
 - **AND** the remembered maximize and fullscreen state SHALL still be applied before reveal
 - **AND** the window SHALL be shown only after the chrome view's first frame has been committed
-- **AND** the user SHALL NOT see a transparent window without the title band, navigation rail, and Home toolbar
+- **AND** the user SHALL NOT see a transparent window without the title band, tab strip, and toolbar
 
 #### Scenario: Chrome view fails or stalls
 
@@ -281,4 +283,3 @@ The main window SHALL be created hidden and SHALL become visible only after the 
 - **WHEN** the remembered window state requests native fullscreen
 - **THEN** the window SHALL enter fullscreen before the reveal
 - **AND** the reveal SHALL NOT briefly show the windowed bounds first
-

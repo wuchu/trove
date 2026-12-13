@@ -11,12 +11,19 @@ export interface OmniboxTabCandidate {
   active: boolean;
 }
 
+export interface InternalRouteCandidate {
+  id: string;
+  title: string;
+  url: string;
+}
+
 interface RankOmniboxInput {
   query: string;
   target: OmniboxTarget;
   engine: SearchEngineId;
   history: HistoryEntry[];
   tabs: OmniboxTabCandidate[];
+  internalRoutes?: InternalRouteCandidate[];
   now?: number;
 }
 
@@ -78,6 +85,21 @@ export function rankOmniboxSuggestions(input: RankOmniboxInput): RankedOmniboxRe
         url: input.target.url,
       },
       score: Number.POSITIVE_INFINITY,
+    });
+  }
+
+  for (const route of input.internalRoutes ?? []) {
+    const score = matchScore(route.title, route.url, tokens, query);
+    if (score < 0) continue;
+    addUnique(suggestions, seenUrls, {
+      suggestion: {
+        id: `internal:${route.id}`,
+        kind: 'url',
+        title: route.title,
+        url: route.url,
+        subtitle: route.url,
+      },
+      score: score + 80,
     });
   }
 

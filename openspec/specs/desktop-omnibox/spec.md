@@ -2,16 +2,16 @@
 
 ## Purpose
 
-Provide Chrome-like address-bar behavior in the desktop Home toolbar: classify user input as a
-URL or a search query, suggest from open page tabs and local browsing history, autocomplete
-inline, support keyboard and mouse interaction, render suggestions in a dedicated trusted
-overlay view, and persist browsing history locally on the device.
+Provide Chrome-like address-bar behavior in the desktop toolbar: classify user input as a URL,
+a search query, or a `trove://` route, suggest from open tabs (page and internal) and local
+browsing history, autocomplete inline, support keyboard and mouse interaction, render suggestions
+in a dedicated trusted overlay view, and persist browsing history locally on the device.
 
 ## Requirements
 
 ### Requirement: Omnibox input resolution
 
-The application SHALL resolve address-bar submissions into either a URL or a search query. The default search engine SHALL be Google. The strict navigation allowlist used by security checks and agent tools SHALL remain unchanged.
+The application SHALL resolve address-bar submissions into a URL, a search query, or an internal `trove://` route. The default search engine SHALL be Google. The strict navigation allowlist used by security checks and agent tools SHALL remain `http(s)`-only and unchanged.
 
 #### Scenario: Search phrase
 
@@ -23,6 +23,11 @@ The application SHALL resolve address-bar submissions into either a URL or a sea
 
 - **WHEN** the user enters a value with an `http://` or `https://` scheme
 - **THEN** the application SHALL navigate to that URL
+
+#### Scenario: Internal route
+
+- **WHEN** the user enters `trove://library/` or `trove://settings`
+- **THEN** the active tab SHALL become an internal tab showing the canonical route
 
 #### Scenario: Bare hostname
 
@@ -42,6 +47,12 @@ The application SHALL resolve address-bar submissions into either a URL or a sea
 - **AND** it SHALL show a user-visible error
 - **AND** it SHALL NOT load the value
 
+#### Scenario: Unknown internal route
+
+- **WHEN** the user enters a `trove://` value whose host is not a known route
+- **THEN** the application SHALL show the internal not-found page
+- **AND** it SHALL NOT perform a web search
+
 #### Scenario: IME composition
 
 - **WHEN** the user presses Enter to confirm an input-method composition
@@ -56,8 +67,8 @@ The application SHALL resolve address-bar submissions into either a URL or a sea
 
 #### Scenario: Open in a new tab
 
-- **WHEN** the user submits a URL or search with `Alt+Enter`
-- **THEN** the application SHALL open the result in a new page tab
+- **WHEN** the user submits a URL, search, or internal route with `Alt+Enter`
+- **THEN** the application SHALL open the result in a new tab of the matching kind
 
 ### Requirement: Suggestion overlay view
 
@@ -99,18 +110,19 @@ The application SHALL render address-bar suggestions in a dedicated trusted over
 
 ### Requirement: Suggestions from open tabs and history
 
-The application SHALL build suggestions from open page tabs and persisted browsing history, ranked by match quality, visit frequency, typed count, and recency.
+The application SHALL build suggestions from open tabs, including internal tabs, and persisted browsing history, ranked by match quality, visit frequency, typed count, and recency.
 
 #### Scenario: Default action row
 
 - **WHEN** the query resolves to a search
 - **THEN** the first row SHALL offer `搜索 Google: <query>`
 - **AND** when the query resolves to a URL, the first row SHALL offer `打开 <host>`
+- **AND** when the query resolves to a known internal route, the first row SHALL offer to open that route
 - **AND** with an empty query no default action row SHALL be shown
 
 #### Scenario: Open tab suggestion
 
-- **WHEN** an open page tab's title or URL matches the query
+- **WHEN** an open tab's title or URL matches the query
 - **THEN** the overlay SHALL show a tab suggestion
 - **AND** accepting it SHALL activate the existing tab instead of navigating
 
@@ -118,6 +130,11 @@ The application SHALL build suggestions from open page tabs and persisted browsi
 
 - **WHEN** a stored history entry's title, host, or URL matches the query
 - **THEN** the overlay SHALL show a history suggestion with its title and URL
+
+#### Scenario: Internal tab suggestion
+
+- **WHEN** the query matches an internal tab or an internal route
+- **THEN** the overlay SHALL show a suggestion labeled with the route's localized name and canonical URL
 
 #### Scenario: Deduplication and limit
 
@@ -128,7 +145,7 @@ The application SHALL build suggestions from open page tabs and persisted browsi
 #### Scenario: Empty query
 
 - **WHEN** the address field is focused with an empty query
-- **THEN** the overlay SHALL show up to three open page tabs and five recent history entries
+- **THEN** the overlay SHALL show up to three open tabs and five recent history entries
 
 #### Scenario: No matches
 
@@ -201,33 +218,39 @@ The application SHALL inline-complete the address field from the highest-ranked 
 
 ### Requirement: Address field display and editing
 
-The application SHALL show the full committed URL while the address field is focused and a compact URL while it is blurred.
+The application SHALL show the full committed URL while the address field is focused and a compact URL while it is blurred. Internal routes SHALL keep their `trove://` scheme in both states and SHALL lose only the trailing slash when blurred.
 
 #### Scenario: Focus
 
 - **WHEN** the address field receives focus
-- **THEN** it SHALL show the full current URL
+- **THEN** it SHALL show the full current URL or canonical internal route
 - **AND** it SHALL select the entire value
 
 #### Scenario: Blur
 
-- **WHEN** the address field loses focus
+- **WHEN** the address field loses focus on a page tab
 - **THEN** it SHALL show the URL without its scheme, leading `www.`, and trailing slash
+
+#### Scenario: Blurred internal route
+
+- **WHEN** an internal tab is active and the address field is blurred
+- **THEN** the field SHALL show `trove://<route>` without the trailing slash
+- **AND** it SHALL NOT hide the scheme
 
 #### Scenario: Navigation while blurred
 
-- **WHEN** the active page navigates while the address field is not focused
-- **THEN** the field SHALL update to the new elided URL
+- **WHEN** the active tab navigates while the address field is not focused
+- **THEN** the field SHALL update to the new elided URL or internal route
 
 #### Scenario: Navigation while focused
 
-- **WHEN** the active page navigates while the address field is focused
+- **WHEN** the active tab navigates while the address field is focused
 - **THEN** the application SHALL NOT overwrite the user's draft
 
 #### Scenario: Escape behavior
 
 - **WHEN** the user presses Escape while focused with an edited draft
-- **THEN** the field SHALL restore the full current URL and select it
+- **THEN** the field SHALL restore the full current URL or route and select it
 - **AND** pressing Escape again SHALL blur the field
 
 ### Requirement: Browsing history persistence
@@ -239,6 +262,11 @@ The application SHALL persist browsing history locally in a dedicated SQLite dat
 - **WHEN** a user-owned page tab commits a main-frame `http(s)` navigation
 - **THEN** the application SHALL record its URL, title when available, visit count, and last-visit time
 
+#### Scenario: Record an internal page visit
+
+- **WHEN** a user-owned internal tab commits a navigation to an internal route other than `trove://start/`
+- **THEN** the application SHALL record its URL, title, visit count, and last-visit time
+
 #### Scenario: Update a title
 
 - **WHEN** a recorded page publishes a new title
@@ -246,13 +274,13 @@ The application SHALL persist browsing history locally in a dedicated SQLite dat
 
 #### Scenario: Typed count
 
-- **WHEN** the user directly submits a URL through the address bar
+- **WHEN** the user directly submits a URL or internal route through the address bar
 - **THEN** the application SHALL increment that URL's typed count
 - **AND** accepting a history or tab suggestion SHALL NOT increment it
 
 #### Scenario: Exclusions
 
-- **WHEN** an internal UI page, a dev UI origin, a non-http(s) scheme, a failed-load error page, or an agent-owned tab navigates
+- **WHEN** the chrome, omnibox, capture, or chat surfaces load, a dev UI origin loads, `trove://start/` loads, a failed-load error page loads, or an agent-owned tab navigates
 - **THEN** the application SHALL NOT record it in browsing history
 
 #### Scenario: Bounded storage
@@ -291,3 +319,46 @@ The application SHALL persist a search engine preference with Google as the defa
 
 - **WHEN** the stored engine value is unknown or its template is not `https`
 - **THEN** the application SHALL fall back to Google
+
+### Requirement: Capsule address input surfaces
+
+The Home address field and the start page hero search field SHALL render as capsules whose ends are semicircles, with a corner radius of at least half the field height rather than a small fixed radius or a literal elliptical 50%. Existing focus, disabled, permission-padding, and glass-state colors SHALL follow the capsule outline, and the permission badge SHALL remain fully inside the field's curved trailing end.
+
+#### Scenario: Home address field renders as a capsule
+
+- **WHEN** the Home toolbar renders at any window width or zoom level
+- **THEN** the address field SHALL show semicircular left and right ends
+- **AND** its corner radius SHALL be at least half its rendered height
+- **AND** it SHALL NOT render as an ellipse or with small square-cornered rounding
+
+#### Scenario: Start page search field matches
+
+- **WHEN** the start page renders
+- **THEN** its hero search field SHALL use the same capsule ends as the Home address field
+
+#### Scenario: Permission badge stays inside the capsule
+
+- **WHEN** a pending permission request shows the toolbar badge inside the address field
+- **THEN** the badge SHALL sit fully inside the curved trailing end without crossing the arc
+- **AND** the address text SHALL keep clear of the badge
+
+#### Scenario: Focus and disabled states follow the capsule outline
+
+- **WHEN** the address field is focused, or disabled controls of the same shape are shown
+- **THEN** the focus or disabled color SHALL apply to the capsule outline
+- **AND** no square corner edges SHALL appear in any state
+
+### Requirement: Internal route suggestions
+
+The omnibox SHALL offer the canonical internal routes as suggestions for queries that name them or start with `trove`. Accepting an internal route suggestion SHALL navigate the active tab to that route unless the user requested a new tab.
+
+#### Scenario: Query prefix
+
+- **WHEN** the user types `trove`, `trove://`, or a localized route name such as `媒体库`
+- **THEN** the overlay SHALL list matching internal routes
+- **AND** each row SHALL show the route's canonical URL
+
+#### Scenario: Accept with a new tab
+
+- **WHEN** the user accepts an internal route suggestion with `Alt+Enter`
+- **THEN** the route SHALL open in a new internal tab

@@ -2,33 +2,38 @@
 
 ## Purpose
 
-Defines native macOS Liquid Glass for the desktop shell: region-scoped material behind the title band, navigation rail, and Copilot chat, with layout-driven geometry, dual-theme adaptation, readable content surfaces, and deterministic fallback.
+Defines native macOS Liquid Glass for the desktop shell: region-scoped material behind the title band, toolbar, and Copilot chat, with layout-driven geometry, dual-theme adaptation, readable content surfaces, and deterministic fallback.
 
 ## Requirements
+
 ### Requirement: Native macOS glass material
 
-On macOS 26 or later, when glass is enabled, the trusted desktop application SHALL render the title band, Home toolbar row, navigation rail, docked chat column, and floating chat window over a native `NSGlassEffectView` material placed below the web content views. The material SHALL show the desktop backdrop through transparent renderer canvases, SHALL NOT intercept pointer input, and SHALL leave native traffic lights, drag regions, resize edges, window shadow, and window corners functional.
+On macOS 26 or later, when glass is enabled, the trusted desktop application SHALL render the title band, toolbar row, docked chat column, and floating chat window over a native `NSGlassEffectView` material placed below the web content views. The material SHALL show the desktop backdrop through transparent renderer canvases, SHALL NOT intercept pointer input, and SHALL leave native traffic lights, drag regions, resize edges, window shadow, and window corners functional.
 
 #### Scenario: Apply glass on launch
+
 - **WHEN** the desktop app launches on macOS 26 or later with glass enabled
-- **THEN** the title band and navigation rail SHALL render over native glass
+- **THEN** the title band and toolbar SHALL render over native glass
 - **AND** the native traffic lights SHALL remain visible and functional within the reserved area
 - **AND** pressing and dragging a non-interactive part of the title band SHALL still move the window
-- **AND** interactive controls in the band SHALL still receive clicks instead of starting a drag
+- **AND** interactive controls in the band and toolbar SHALL still receive clicks instead of starting a drag
 
 #### Scenario: Floating chat glass
+
 - **WHEN** the Copilot chat is floating as a sidecar window
 - **THEN** the sidecar window SHALL render over a full-window glass region with rounded corners
 - **AND** the chat renderer canvas SHALL be transparent so the material is visible
 
 #### Scenario: Docked chat glass
+
 - **WHEN** the Copilot chat is docked
 - **THEN** the docked chat column SHALL render over a glass region that matches its layout rectangle
-- **AND** browser and section content SHALL NOT be covered by that region
+- **AND** page and internal page content SHALL NOT be covered by that region
 
 #### Scenario: Material does not intercept input
+
 - **WHEN** any glass region is present
-- **THEN** pointer input SHALL reach the chrome, chat, browser, or section view above it
+- **THEN** pointer input SHALL reach the chrome, chat, or active content view above it
 - **AND** the glass layer SHALL NOT add a hit target of its own
 
 ### Requirement: Glass geometry follows layout
@@ -36,24 +41,28 @@ On macOS 26 or later, when glass is enabled, the trusted desktop application SHA
 Glass regions SHALL be derived from the same layout model that positions the window chrome, and SHALL be updated whenever that layout changes.
 
 #### Scenario: Window resize
+
 - **WHEN** the window is resized, maximized, or restored
-- **THEN** the title band, Home toolbar row, navigation rail, and docked chat regions SHALL match their new content rectangles
+- **THEN** the title band, toolbar row, and docked chat regions SHALL match their new content rectangles
 - **AND** no region SHALL overlap another region
 
 #### Scenario: Navigation rail collapse or expand
-- **WHEN** the user collapses or expands the navigation rail
-- **THEN** the rail glass region SHALL match the collapsed or expanded rail width
-- **AND** the Home toolbar region SHALL start at the new rail edge
+
+- **WHEN** the chat toggles between docked and floating, or the window is resized
+- **THEN** the title band, toolbar, and docked chat glass regions SHALL follow the new layout rectangles
+- **AND** the toolbar region's trailing edge SHALL track the docked chat column's left edge
+
+#### Scenario: Home-only toolbar region
+
+- **WHEN** any tab is active
+- **THEN** the toolbar glass region SHALL be present below the title band
+- **AND** it SHALL remain present for internal page tabs as well
 
 #### Scenario: Chat presentation change
+
 - **WHEN** the chat switches between floating, docked, and off
 - **THEN** the docked chat region SHALL be added, updated, or removed to match the presentation
 - **AND** the floating chat window SHALL keep its own full-window glass region
-
-#### Scenario: Home-only toolbar region
-- **WHEN** a non-Home destination is active
-- **THEN** the Home toolbar glass region SHALL NOT be present
-- **AND** the title band and navigation rail regions SHALL remain
 
 ### Requirement: Dual-theme glass adaptation
 
@@ -78,13 +87,15 @@ The glass material and every glass tint SHALL follow the resolved application th
 Glass SHALL be limited to the chrome and canvas layer. Chat content surfaces SHALL retain a high-opacity content material so messages, approvals, the tool timeline, and the composer remain legible over any desktop backdrop.
 
 #### Scenario: Busy wallpaper
+
 - **WHEN** a high-contrast or detailed wallpaper is behind the window
 - **THEN** chat messages, approval cards, tool timeline rows, and the composer SHALL keep a high-opacity background
 - **AND** their text SHALL remain legible
 - **AND** the glass canvas SHALL NOT reduce text contrast below the readable threshold of the active theme
 
 #### Scenario: Surface distinction survives glass
-- **WHEN** Home is active and glass is enabled
+
+- **WHEN** glass is enabled
 - **THEN** the tab-strip frame, toolbar, and active tab surfaces SHALL remain visually distinguishable through their translucent tints
 - **AND** the active tab SHALL still read as attached to the toolbar row
 
@@ -118,3 +129,38 @@ Glass SHALL degrade deterministically, and the host SHALL report the active back
 - **THEN** no native glass region SHALL be created
 - **AND** the UI SHALL render with the existing opaque surfaces
 - **AND** the glass state SHALL report `enabled: false` with a reason
+
+### Requirement: Clear Liquid Glass style
+
+On macOS 26 or later, when glass is enabled, every native glass region SHALL use the clear Liquid Glass style rather than the default regular style. The chrome tints SHALL be tuned so the desktop backdrop remains perceptible through the title band, toolbar, and chat canvas, while chrome text and controls keep the legibility guaranteed by the readability requirement.
+
+#### Scenario: Clear style on launch
+
+- **WHEN** the desktop app launches on macOS 26 or later with glass enabled
+- **THEN** the title band, toolbar, docked chat canvas, and floating chat window SHALL render over the clear glass style
+- **AND** desktop backdrop color and coarse detail SHALL remain perceptible through those regions
+- **AND** the reported glass state SHALL identify the clear style
+
+#### Scenario: Chrome legibility over a busy wallpaper
+
+- **WHEN** a high-contrast wallpaper sits behind the window while the clear style is active
+- **THEN** tab titles, address text, and toolbar controls SHALL remain legible in both themes
+- **AND** the chrome tint SHALL provide the contrast backing the clear material does not
+
+#### Scenario: Theme changes keep the clear style
+
+- **WHEN** the user forces light or dark, or the system appearance changes while the theme mode is `system`
+- **THEN** the material SHALL remain clear and the chrome tint SHALL follow the resolved theme
+- **AND** chat content surfaces SHALL keep their high-opacity background
+
+#### Scenario: Clear style unavailable
+
+- **WHEN** the app runs on macOS without `NSGlassEffectView`
+- **THEN** the classic visual-effect material SHALL render unchanged
+- **AND** the reported glass state SHALL NOT claim the clear style
+
+#### Scenario: Reduce Transparency or fullscreen
+
+- **WHEN** Reduce Transparency is enabled or the window enters fullscreen
+- **THEN** glass SHALL be treated as unavailable and surfaces SHALL render opaque
+- **AND** no clear-style region SHALL remain on screen

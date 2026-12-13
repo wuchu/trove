@@ -1,41 +1,75 @@
-export interface BrowserSessionState {
-  version: 2;
-  pages: string[];
-  activePageIndex: number;
+import { canonicalTroveUrl, isTroveUrl } from './internal-routes';
+
+export interface BrowserSessionEntry {
+  kind: 'page' | 'internal';
+  url: string;
 }
 
-const MAX_PAGES = 20;
+export interface BrowserSessionState {
+  version: 3;
+  entries: BrowserSessionEntry[];
+  activeIndex: number;
+}
 
-function isHttpUrl(value: string): boolean {
+const MAX_ENTRIES = 20;
+
+function normalizeEntry(kind: unknown, url: unknown): BrowserSessionEntry | null {
+  if (typeof url !== 'string') return null;
+  if (kind === 'internal') {
+    const canonical = isTroveUrl(url) ? canonicalTroveUrl(url) : null;
+    return canonical ? { kind: 'internal', url: canonical } : null;
+  }
+  if (kind !== 'page') return null;
   try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return { kind: 'page', url: parsed.toString() };
   } catch {
-    return false;
+    return null;
   }
 }
 
 export function serializeBrowserSession(
-  pages: string[],
-  activePageIndex: number
+  entries: BrowserSessionEntry[],
+  activeIndex: number
 ): BrowserSessionState {
-  const valid = pages.filter(isHttpUrl).slice(0, MAX_PAGES);
+  const valid = entries
+    .map((entry) => normalizeEntry(entry.kind, entry.url))
+    .filter((entry): entry is BrowserSessionEntry => entry !== null)
+    .slice(0, MAX_ENTRIES);
   const index =
-    valid.length === 0 ? 0 : Math.max(0, Math.min(valid.length - 1, Math.trunc(activePageIndex)));
-  return { version: 2, pages: valid, activePageIndex: index };
+    valid.length === 0 ? 0 : Math.max(0, Math.min(valid.length - 1, Math.trunc(activeIndex)));
+  return { version: 3, entries: valid, activeIndex: index };
 }
 
 export function parseBrowserSession(raw: unknown): BrowserSessionState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
-  if ((record.version !== 1 && record.version !== 2) || !Array.isArray(record.pages)) {
-    return null;
+
+  let entries: BrowserSessionEntry[] | null = null;
+  if ((record.version === 1 || record.version === 2) && Array.isArray(record.pages)) {
+    entries = record.pages
+      .map((url) => normalizeEntry('page', url))
+      .filter((entry): entry is BrowserSessionEntry => entry !== null);
+  } else if (record.version === 3 && Array.isArray(record.entries)) {
+    entries = record.entries
+      .map((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+        const item = entry as Record<string, unknown>;
+        return normalizeEntry(item.kind, item.url);
+      })
+      .filter((entry): entry is BrowserSessionEntry => entry !== null);
   }
-  const pages = record.pages
-    .filter((value): value is string => typeof value === 'string' && isHttpUrl(value))
-    .slice(0, MAX_PAGES);
-  if (pages.length === 0) return null;
-  const rawIndex = typeof record.activePageIndex === 'number' ? record.activePageIndex : 0;
-  const activePageIndex = Math.max(0, Math.min(pages.length - 1, Math.trunc(rawIndex)));
-  return { version: 2, pages, activePageIndex };
+
+  if (!entries) return null;
+  const limited = entries.slice(0, MAX_ENTRIES);
+  if (limited.length === 0) return null;
+  const rawIndex =
+    typeof record.activeIndex === 'number'
+      ? record.activeIndex
+      : typeof record.activePageIndex === 'number'
+        ? record.activePageIndex
+        : 0;
+  const activeIndex = Math.max(0, Math.min(limited.length - 1, Math.trunc(rawIndex)));
+  return { version: 3, entries: limited, activeIndex };
 }

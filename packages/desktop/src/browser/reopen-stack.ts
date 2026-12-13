@@ -1,36 +1,39 @@
+import type { BrowserSessionEntry } from './session-store';
+
 /**
- * In-memory stack of recently closed page tabs, used by "reopen closed tab".
- *
- * Nothing here is persisted: the browser session file owns restored tabs, and a
- * reopen list that survived an application exit would compete with it.
+ * In-memory stack of recently closed user-owned tabs, used by "reopen closed
+ * tab". Entries keep the tab kind so an internal page reopens as an internal
+ * tab. Nothing here is persisted: the browser session file owns restored tabs.
  */
 
 export const REOPEN_STACK_MAX = 10;
 
+export type ReopenEntry = BrowserSessionEntry;
+
 export class ReopenStack {
-  private readonly urls: string[] = [];
+  private readonly entries: ReopenEntry[] = [];
 
   constructor(private readonly maxEntries = REOPEN_STACK_MAX) {}
 
   /**
-   * A tab whose URL is not a re-navigable web page (the start page, an agent
-   * tab, a failed load) contributes nothing and is ignored.
+   * A tab without a re-navigable target (an agent tab, a failed load) is
+   * ignored.
    */
-  push(url: string | null | undefined): void {
-    if (!url) return;
-    this.urls.push(url);
-    while (this.urls.length > this.maxEntries) this.urls.shift();
+  push(entry: ReopenEntry | null | undefined): void {
+    if (!entry || !entry.url) return;
+    this.entries.push(entry);
+    while (this.entries.length > this.maxEntries) this.entries.shift();
   }
 
-  pop(): string | null {
-    return this.urls.pop() ?? null;
+  pop(): ReopenEntry | null {
+    return this.entries.pop() ?? null;
   }
 
   clear(): void {
-    this.urls.length = 0;
+    this.entries.length = 0;
   }
 
   get size(): number {
-    return this.urls.length;
+    return this.entries.length;
   }
 }

@@ -14,19 +14,12 @@ import {
   CloseOutlined,
   DownOutlined,
   EnvironmentOutlined,
-  HomeOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
   MessageOutlined,
   MoreOutlined,
-  PictureOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  ScheduleOutlined,
   SearchOutlined,
-  SettingOutlined,
   StopOutlined,
-  TagsOutlined,
   UpOutlined,
   VideoCameraOutlined,
   ZoomInOutlined,
@@ -37,14 +30,12 @@ import type {
   BackendState,
   ConfirmRequestState,
   GlassState,
-  LibraryToolbarState,
   NavigationState,
   OmniboxRect,
   OmniboxSuggestion,
   PanelState,
   PermissionQueueSnapshot,
   PermissionRequestState,
-  SectionState,
   TabsState,
   ZoomState,
   WindowChromeState,
@@ -55,29 +46,8 @@ import { BackendNotice, shouldShowBackendNotice } from './BackendNotice';
 import { shouldApplyInlineCompletion, shouldKeepAddressDraft } from './omnibox-state';
 import { TabStrip } from './TabStrip';
 import { elideUrl } from './url-display';
-import type { MessageKey } from 'i18n';
 
 const api = window.desktop;
-
-const SECTION_TITLES: Record<string, MessageKey> = {
-  home: 'nav.home',
-  library: 'nav.library',
-  tags: 'nav.tags',
-  automations: 'nav.automations',
-  settings: 'nav.settings',
-};
-
-const NAV_ITEMS: Array<{ id: string; icon: ReactNode; labelKey: MessageKey }> = [
-  { id: 'home', icon: <HomeOutlined aria-hidden="true" />, labelKey: 'nav.home' },
-  { id: 'library', icon: <PictureOutlined aria-hidden="true" />, labelKey: 'nav.library' },
-  { id: 'tags', icon: <TagsOutlined aria-hidden="true" />, labelKey: 'nav.tags' },
-  {
-    id: 'automations',
-    icon: <ScheduleOutlined aria-hidden="true" />,
-    labelKey: 'nav.automations',
-  },
-  { id: 'settings', icon: <SettingOutlined aria-hidden="true" />, labelKey: 'nav.settings' },
-];
 
 function permissionBadgeIcon(permission: string | undefined): ReactNode {
   if (permission === 'media') return <VideoCameraOutlined aria-hidden="true" />;
@@ -86,18 +56,12 @@ function permissionBadgeIcon(permission: string | undefined): ReactNode {
   return <SafetyCertificateOutlined aria-hidden="true" />;
 }
 
-const INITIAL_SECTION: SectionState = {
-  activeSection: 'home',
-  navCollapsed: true,
-  sections: [],
-};
-
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function Shell() {
-  const { t, format } = useI18n();
+  const { t } = useI18n();
   const [nav, setNav] = useState<NavigationState | null>(null);
   const [tabs, setTabs] = useState<TabsState>({ tabs: [], activeTabId: null });
   const [panels, setPanels] = useState<PanelState>({
@@ -105,8 +69,6 @@ export function Shell() {
     captureOpen: false,
     chatDock: 'off',
   });
-  const [section, setSection] = useState<SectionState>(INITIAL_SECTION);
-  const [libraryToolbar, setLibraryToolbar] = useState<LibraryToolbarState | null>(null);
   const [zoom, setZoom] = useState<ZoomState | null>(null);
   const [chrome, setChrome] = useState<WindowChromeState>({
     fullscreen: false,
@@ -115,6 +77,7 @@ export function Shell() {
   const [glass, setGlass] = useState<GlassState>({
     active: false,
     backend: 'opaque',
+    materialStyle: 'none',
     reason: '',
     fullscreen: false,
   });
@@ -124,7 +87,6 @@ export function Shell() {
   const [findCount, setFindCount] = useState('');
   const [permissionRequests, setPermissionRequests] = useState<PermissionRequestState[]>([]);
   const [confirm, setConfirm] = useState<ConfirmRequestState | null>(null);
-  const [dataProfile, setDataProfile] = useState<string | null>(null);
   const [backendState, setBackendState] = useState<BackendState | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsOpenRef = useRef(false);
@@ -147,15 +109,6 @@ export function Shell() {
 
   const showError = useCallback((message: string) => setShellError(message), []);
 
-  const applySectionState = useCallback((state: SectionState | null) => {
-    if (!state) return;
-    setSection({
-      activeSection: state.activeSection || 'home',
-      navCollapsed: state.navCollapsed !== false,
-      sections: Array.isArray(state.sections) ? state.sections : [],
-    });
-  }, []);
-
   const applyPanelState = useCallback((state: Partial<PanelState> | null) => {
     if (!state) return;
     setPanels((current) => ({
@@ -165,19 +118,11 @@ export function Shell() {
     }));
   }, []);
 
-  function sectionTitleFor(id: string): string {
-    const entry = (section.sections || []).find((item) => item.id === id);
-    const fallbackKey = SECTION_TITLES[id];
-    return entry?.title || (fallbackKey ? t(fallbackKey) : id);
-  }
+  const activeTab = tabs.tabs.find((tab) => tab.active) ?? null;
 
   useEffect(() => {
-    document.body.classList.remove('section-home', 'section-library', 'section-settings');
-    document.body.classList.add(`section-${section.activeSection}`);
-    document.body.classList.toggle('nav-collapsed', section.navCollapsed);
-    document.body.classList.toggle('nav-expanded', !section.navCollapsed);
-    document.title = `Trove · ${sectionTitleFor(section.activeSection)}`;
-  }, [section, t]);
+    document.title = activeTab?.title ? `Trove · ${activeTab.title}` : 'Trove';
+  }, [activeTab?.title]);
 
   useEffect(() => {
     document.body.classList.toggle('chat-docked', panels.chatDock === 'docked');
@@ -214,8 +159,6 @@ export function Shell() {
   useDesktopEvent(api.onState, setNav);
   useDesktopEvent(api.onTabs, setTabs);
   useDesktopEvent(api.onPanels, applyPanelState);
-  useDesktopEvent(api.onSection, applySectionState);
-  useDesktopEvent(api.onLibraryToolbar, setLibraryToolbar);
   useDesktopEvent(api.onPermissionQueue, (snapshot: PermissionQueueSnapshot) => {
     if (!snapshot) return;
     setPermissionRequests(Array.isArray(snapshot.requests) ? snapshot.requests : []);
@@ -241,7 +184,6 @@ export function Shell() {
   useDesktopEvent(api.onBackendState, (state) => {
     if (!state) return;
     setBackendState(state);
-    if (state.profile) setDataProfile(state.profile);
   });
 
   useEffect(() => {
@@ -260,19 +202,6 @@ export function Shell() {
   const restartBackend = useCallback(() => {
     api.backendRestart().catch((err) => showError(errorText(err)));
   }, [showError]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void api
-      .backendGetInfo()
-      .then((info) => {
-        if (!cancelled && info?.profile) setDataProfile(info.profile);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -302,12 +231,6 @@ export function Shell() {
       })
       .catch(() => undefined);
     api
-      .sectionGetState()
-      .then((state) => {
-        if (active) applySectionState(state);
-      })
-      .catch(() => undefined);
-    api
       .appGetPreferences()
       .then((preferences) => {
         if (active) applyPanelState(preferences);
@@ -322,22 +245,11 @@ export function Shell() {
     return () => {
       active = false;
     };
-  }, [applyPanelState, applySectionState]);
+  }, [applyPanelState]);
 
   useEffect(() => {
     if (!addressFocused) setAddress(elideUrl(nav?.url || ''));
   }, [nav?.url, addressFocused]);
-
-  useEffect(() => {
-    if (section.activeSection === 'home') return;
-    addressFocusedRef.current = false;
-    setSuggestions([]);
-    setSelectedSuggestion(-1);
-    inlineValue.current = null;
-    inlineSuppressed.current = false;
-    suggestionMoved.current = false;
-    void api.omniboxClose().catch(() => undefined);
-  }, [section.activeSection]);
 
   useEffect(() => {
     if (!addressFocused) return;
@@ -352,20 +264,6 @@ export function Shell() {
       window.removeEventListener('resize', report);
     };
   }, [addressFocused]);
-
-  useEffect(() => {
-    if (section.activeSection !== 'library') return;
-    let active = true;
-    api
-      .libraryToolbarGet()
-      .then((state) => {
-        if (active && state) setLibraryToolbar(state);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [section.activeSection]);
 
   const closeFindBar = useCallback(() => {
     if (findTimer.current) clearTimeout(findTimer.current);
@@ -404,44 +302,6 @@ export function Shell() {
       action(query)
         .then((result) => {
           if (!result?.ok) showError(result?.error || t('shell.findFailed'));
-        })
-        .catch((err) => showError(errorText(err)));
-    },
-    [showError, t]
-  );
-
-  const activateSection = useCallback(
-    async (target: string) => {
-      setShellError('');
-      try {
-        const result = await api.sectionActivate(target as SectionState['activeSection']);
-        if (!result?.ok) setShellError(result?.error || t('shell.sectionSwitchFailed'));
-        else applySectionState(result.section ?? null);
-      } catch (err) {
-        setShellError(errorText(err));
-      }
-    },
-    [applySectionState, t]
-  );
-
-  const openCaptureFromBadge = useCallback(async () => {
-    await activateSection('home');
-    try {
-      const result = await api.appSetPanelState('capture', true);
-      if (result?.panels) applyPanelState(result.panels);
-      else if (!result?.ok) showError(result?.error || t('shell.capturePanelOpenFailed'));
-    } catch (err) {
-      showError(errorText(err));
-    }
-  }, [activateSection, applyPanelState, showError, t]);
-
-  const changeLibraryView = useCallback(
-    (view: LibraryToolbarState['view']) => {
-      setLibraryToolbar((current) => (current ? { ...current, view } : current));
-      api
-        .libraryToolbarCommand({ type: 'set-view', view })
-        .then((result) => {
-          if (!result?.ok) showError(result?.error || t('shell.libraryViewSwitchFailed'));
         })
         .catch((err) => showError(errorText(err)));
     },
@@ -555,7 +415,7 @@ export function Shell() {
   }
 
   const capturingActiveTab = tabs.tabs.some((tab) => tab.active && tab.capturing);
-  const capturingCount = tabs.tabs.filter((tab) => tab.capturing).length;
+  const activeTabInternal = tabs.tabs.some((tab) => tab.active && tab.kind === 'internal');
   const activePermissionRequests = tabs.activeTabId
     ? permissionRequests.filter((request) => request.tabId === tabs.activeTabId)
     : [];
@@ -616,7 +476,6 @@ export function Shell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [closeFindBar, confirm, findOpen, respond]);
 
-  const isHome = section.activeSection === 'home';
   const errorMessage = shellError || nav?.error || '';
 
   function currentAddressRect(): OmniboxRect | null {
@@ -947,70 +806,14 @@ export function Shell() {
         onDoubleClick={onTitleBandDoubleClick}
       >
         <div id="titleband-reserve" aria-hidden="true" />
-        {isHome ? (
-          <TabStrip
-            tabs={tabs.tabs}
-            onActivate={(tabId, focus) => void activateBrowserTab(tabId, focus)}
-            onContextMenu={(tabId, x, y) => void api.tabContextMenu(tabId, x, y)}
-            onClose={(tabId) => void closeBrowserTab(tabId)}
-            onMute={(tabId, muted) => void muteBrowserTab(tabId, muted)}
-            onCreate={() => void createBrowserTab()}
-          />
-        ) : (
-          <div id="titleband-title">
-            <h1 id="section-title">{sectionTitleFor(section.activeSection)}</h1>
-            {dataProfile && dataProfile !== 'production' && (
-              <span
-                className={`profile-badge profile-${dataProfile}`}
-                title={t('shell.currentProfile')}
-              >
-                {dataProfile.toUpperCase()}
-              </span>
-            )}
-          </div>
-        )}
-        {section.activeSection === 'library' && libraryToolbar?.ready && (
-          <div id="library-toolbar" aria-label={t('shell.libraryStatus')}>
-            <div className="library-view-switch" role="tablist" aria-label={t('shell.libraryView')}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={libraryToolbar.view === 'active'}
-                className={libraryToolbar.view === 'active' ? 'active' : undefined}
-                onClick={() => changeLibraryView('active')}
-              >
-                {t('nav.library')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={libraryToolbar.view === 'trash'}
-                className={libraryToolbar.view === 'trash' ? 'active' : undefined}
-                onClick={() => changeLibraryView('trash')}
-              >
-                {t('shell.trash')}
-                {libraryToolbar.trashCount > 0 ? ` (${libraryToolbar.trashCount})` : ''}
-              </button>
-            </div>
-            <span className="library-meta">
-              {t('shell.totalCount', { count: libraryToolbar.total })}
-            </span>
-            {libraryToolbar.view === 'trash' && libraryToolbar.trashSize > 0 && (
-              <span className="library-meta">
-                {t('shell.trashSize', { size: format.bytes(libraryToolbar.trashSize) })}
-              </span>
-            )}
-            <span
-              className={`library-vfs ${libraryToolbar.vfsConnected ? 'ok' : 'off'}`}
-              title={
-                libraryToolbar.vfsConnected ? t('shell.vfsConnected') : t('shell.vfsDisconnected')
-              }
-            >
-              <span className="library-vfs-dot" aria-hidden="true" />
-              VFS {libraryToolbar.vfsConnected ? t('shell.connected') : t('shell.disconnected')}
-            </span>
-          </div>
-        )}
+        <TabStrip
+          tabs={tabs.tabs}
+          onActivate={(tabId, focus) => void activateBrowserTab(tabId, focus)}
+          onContextMenu={(tabId, x, y) => void api.tabContextMenu(tabId, x, y)}
+          onClose={(tabId) => void closeBrowserTab(tabId)}
+          onMute={(tabId, muted) => void muteBrowserTab(tabId, muted)}
+          onCreate={() => void createBrowserTab()}
+        />
         <div id="global-controls">
           <button
             id="toggle-chat"
@@ -1025,64 +828,6 @@ export function Shell() {
           </button>
         </div>
       </header>
-
-      <nav id="nav-rail" aria-label={t('shell.mainNav')}>
-        <div id="nav-items" role="tablist" aria-orientation="vertical">
-          {NAV_ITEMS.map((item) => {
-            const active = section.activeSection === item.id;
-            return (
-              <button
-                key={item.id}
-                className={`nav-item${active ? ' active' : ''}`}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-label={t(item.labelKey)}
-                data-section={item.id}
-                onClick={() => void activateSection(item.id)}
-              >
-                <span className="nav-icon" aria-hidden="true">
-                  {item.icon}
-                </span>
-                <span className="nav-label">{t(item.labelKey)}</span>
-                {item.id === 'home' && capturingCount > 0 && section.activeSection !== 'home' && (
-                  <span
-                    className="nav-capture-badge"
-                    title={t('shell.capturingTabs', { count: capturingCount })}
-                    aria-label={t('shell.capturingTabs', { count: capturingCount })}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void openCaptureFromBadge();
-                    }}
-                  >
-                    {capturingCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        <button
-          id="nav-toggle"
-          type="button"
-          title={section.navCollapsed ? t('shell.expandNav') : t('shell.collapseNav')}
-          aria-label={t('shell.toggleNavAria')}
-          onClick={() => {
-            api
-              .navSetCollapsed(!section.navCollapsed)
-              .then((result) => {
-                if (result?.ok) applySectionState(result.section ?? null);
-              })
-              .catch((err) => showError(errorText(err)));
-          }}
-        >
-          {section.navCollapsed ? (
-            <MenuUnfoldOutlined aria-hidden="true" />
-          ) : (
-            <MenuFoldOutlined aria-hidden="true" />
-          )}
-        </button>
-      </nav>
 
       <header id="toolbar">
         <div className="toolbar-row">
@@ -1207,25 +952,29 @@ export function Shell() {
               </button>
             </div>
           )}
-          <div className="panel-toggles">
-            <button
-              id="toggle-capture"
-              type="button"
-              title={
-                capturingActiveTab ? t('shell.capturingPanelToggle') : t('shell.toggleCapturePanel')
-              }
-              aria-label={t('shell.toggleCaptureAria')}
-              aria-pressed={panels.captureOpen}
-              className={
-                [panels.captureOpen ? 'active' : '', capturingActiveTab ? 'capturing' : '']
-                  .filter(Boolean)
-                  .join(' ') || undefined
-              }
-              onClick={() => void togglePanel('capture')}
-            >
-              <span className="capture-dot" aria-hidden="true" />
-            </button>
-          </div>
+          {!activeTabInternal && (
+            <div className="panel-toggles">
+              <button
+                id="toggle-capture"
+                type="button"
+                title={
+                  capturingActiveTab
+                    ? t('shell.capturingPanelToggle')
+                    : t('shell.toggleCapturePanel')
+                }
+                aria-label={t('shell.toggleCaptureAria')}
+                aria-pressed={panels.captureOpen}
+                className={
+                  [panels.captureOpen ? 'active' : '', capturingActiveTab ? 'capturing' : '']
+                    .filter(Boolean)
+                    .join(' ') || undefined
+                }
+                onClick={() => void togglePanel('capture')}
+              >
+                <span className="capture-dot" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           <Dropdown
             trigger={['click']}
             placement="bottomRight"

@@ -2,19 +2,25 @@ import type { BaseWindow } from 'electron';
 import { createRequire } from 'node:module';
 import type { GlassRegion } from './glass-regions';
 import { resolveWindowOrderAddonPath } from './window-order';
+import { resolveGlassStyle, type GlassStyle } from './glass-state';
 
-export { resolveGlassState, type ResolveGlassInput } from './glass-state';
+export {
+  resolveGlassState,
+  resolveGlassStyle,
+  type GlassStyle,
+  type ResolveGlassInput,
+} from './glass-state';
 
 const requireNative = createRequire(__filename);
 
 /** Material tints handed to the native regions; CSS repeats them as tokens. */
 const GLASS_TINTS: Record<'light' | 'dark', string> = {
   light: '#EFEFEE',
-  dark: '#1F1F1F',
+  dark: '#000000',
 };
 
 /** Native tint is deliberately light; the material supplies most of the color. */
-const REGION_TINT_ALPHA = 0.22;
+const REGION_TINT_ALPHA = 0.1;
 
 const FALLBACK_REGION: GlassRegion = {
   id: 'titlebar',
@@ -31,12 +37,12 @@ interface NativeGlassAddon {
   addRegion(
     window: Buffer,
     rect: GlassRegion,
-    options: { cornerRadius: number; tint: string; tintAlpha: number }
+    options: { cornerRadius: number; tint: string; tintAlpha: number; style: GlassStyle }
   ): number;
   setRegionFrame(id: number, rect: GlassRegion): void;
   setRegionOptions(
     id: number,
-    options: { cornerRadius: number; tint: string; tintAlpha: number }
+    options: { cornerRadius: number; tint: string; tintAlpha: number; style: GlassStyle }
   ): void;
   removeRegion(id: number): void;
   removeAllRegions(window: Buffer): void;
@@ -109,7 +115,8 @@ export class GlassRegionController {
   constructor(
     private readonly window: BaseWindow,
     private readonly addon: NativeGlassAddon,
-    private tint: string
+    private tint: string,
+    private readonly style: GlassStyle
   ) {}
 
   sync(regions: GlassRegion[]): void {
@@ -183,11 +190,13 @@ export class GlassRegionController {
     cornerRadius: number;
     tint: string;
     tintAlpha: number;
+    style: GlassStyle;
   } {
     return {
       cornerRadius: region.cornerRadius,
       tint: this.tint,
       tintAlpha: REGION_TINT_ALPHA,
+      style: this.style,
     };
   }
 }
@@ -201,5 +210,5 @@ export function createGlassController(
   if (!support.liquid) return null;
   const { addon } = loadNativeAddon();
   if (!addon) return null;
-  return new GlassRegionController(window, addon, tint);
+  return new GlassRegionController(window, addon, tint, resolveGlassStyle());
 }

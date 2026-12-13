@@ -1,8 +1,11 @@
 import { Menu } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import type { MessageKey, MessageParams } from 'i18n';
-import { SECTION_DEFINITIONS, SECTION_IDS } from './browser/app-routes';
-import type { SectionId } from './window/layout';
+import {
+  INTERNAL_ROUTES,
+  INTERNAL_ROUTE_IDS,
+  type InternalRouteId,
+} from './browser/internal-routes';
 
 interface MenuActions {
   focusAddressBar: () => void;
@@ -27,7 +30,7 @@ interface MenuActions {
   jumpToLastTab: () => void;
   nextTab: () => void;
   previousTab: () => void;
-  selectSection: (section: SectionId) => void;
+  openInternalRoute: (route: InternalRouteId) => void;
 }
 
 export function installApplicationMenu(
@@ -78,11 +81,11 @@ export function installApplicationMenu(
     { label: t('native.menu.closeTab'), accelerator: 'CmdOrCtrl+W', click: actions.closeTab },
   ];
 
-  const sectionItems: MenuItemConstructorOptions[] = SECTION_IDS.map(
-    (section, index): MenuItemConstructorOptions => ({
-      label: t(SECTION_DEFINITIONS[section].titleKey),
+  const sectionItems: MenuItemConstructorOptions[] = INTERNAL_ROUTE_IDS.map(
+    (route, index): MenuItemConstructorOptions => ({
+      label: t(INTERNAL_ROUTES[route].titleKey),
       accelerator: `CmdOrCtrl+Shift+${index + 1}`,
-      click: () => actions.selectSection(section),
+      click: () => actions.openInternalRoute(route),
     })
   );
 

@@ -1,5 +1,3 @@
-export type SectionId = 'home' | 'library' | 'tags' | 'automations' | 'settings';
-
 /** Chat presentation: hidden, floating sidecar, or docked right column. */
 export type ChatDock = 'off' | 'floating' | 'docked';
 
@@ -21,14 +19,10 @@ export function resolveChatDock(options: {
 export const TITLEBAR_HEIGHT = 44;
 /** Leading space reserved for the native macOS traffic lights. */
 export const TRAFFIC_LIGHT_RESERVE_WIDTH = 80;
-/** Height of the Home address row under the title band. */
+/** Height of the address row under the title band. */
 const TOOLBAR_ROW_HEIGHT = 52;
-/** Home content top: title band plus address row. */
+/** Content top: title band plus address row. */
 export const TOOLBAR_HEIGHT = TITLEBAR_HEIGHT + TOOLBAR_ROW_HEIGHT;
-/** @deprecated section titles render in the title band; kept as an alias. */
-export const SECTION_HEADER_HEIGHT = TITLEBAR_HEIGHT;
-export const NAV_WIDTH_COLLAPSED = 56;
-export const NAV_WIDTH_EXPANDED = 200;
 /** Docked chat column width; the floating sidecar uses the same 400px width. */
 export const CHAT_DOCK_WIDTH = 400;
 export const CAPTURE_WIDTH = 320;
@@ -54,10 +48,10 @@ interface WindowSize {
 }
 
 interface LayoutOptions {
-  section?: SectionId;
-  navCollapsed?: boolean;
   chatDock?: ChatDock;
   captureOpen?: boolean;
+  /** Internal page tabs never host the capture panel. */
+  internalTab?: boolean;
 }
 
 export interface ViewLayout {
@@ -65,19 +59,8 @@ export interface ViewLayout {
   content: Rect;
   /** Opaque fallback behind all content views; includes the capture dock, excludes the chat dock. */
   backdrop: Rect;
-  navWidth: number;
   contentTop: number;
-  section: SectionId;
   chatRect: Rect | null;
-}
-
-function resolveNavWidth(options: LayoutOptions = {}): number {
-  return options.navCollapsed === false ? NAV_WIDTH_EXPANDED : NAV_WIDTH_COLLAPSED;
-}
-
-/** Workspace top: below the address row on Home, right under the band elsewhere. */
-function contentTopFor(section: SectionId): number {
-  return section === 'home' ? TOOLBAR_HEIGHT : TITLEBAR_HEIGHT;
 }
 
 function isChatDocked(options: LayoutOptions): boolean {
@@ -89,27 +72,17 @@ function resolveChatWidth(width: number, options: LayoutOptions): number {
   return Math.min(CHAT_DOCK_WIDTH, Math.max(0, width));
 }
 
-function resolveCaptureWidth(
-  width: number,
-  navWidth: number,
-  chatWidth: number,
-  options: LayoutOptions
-): number {
-  const section = options.section ?? 'home';
-  if (section !== 'home' || options.captureOpen !== true) return 0;
-  const chatLeft = width - chatWidth;
-  const available = Math.max(0, chatLeft - navWidth);
-  return Math.min(CAPTURE_WIDTH, available);
+function resolveCaptureWidth(width: number, chatWidth: number, options: LayoutOptions): number {
+  if (options.captureOpen !== true || options.internalTab === true) return 0;
+  return Math.min(CAPTURE_WIDTH, Math.max(0, width - chatWidth));
 }
 
 export function computeLayout(size: WindowSize, options: LayoutOptions = {}): ViewLayout {
   const width = Math.max(0, Math.floor(size.width));
   const height = Math.max(0, Math.floor(size.height));
-  const section = options.section ?? 'home';
-  const navWidth = resolveNavWidth(options);
-  const contentTop = contentTopFor(section);
+  const contentTop = TOOLBAR_HEIGHT;
   const chatWidth = resolveChatWidth(width, options);
-  const captureWidth = resolveCaptureWidth(width, navWidth, chatWidth, options);
+  const captureWidth = resolveCaptureWidth(width, chatWidth, options);
   const chatRect: Rect | null =
     chatWidth > 0
       ? {
@@ -124,20 +97,18 @@ export function computeLayout(size: WindowSize, options: LayoutOptions = {}): Vi
 
   return {
     chrome: { x: 0, y: 0, width, height },
-    navWidth,
     contentTop,
-    section,
     chatRect,
     content: {
-      x: navWidth,
+      x: 0,
       y: contentTop,
-      width: Math.max(0, contentRight - navWidth),
+      width: contentRight,
       height: Math.max(0, height - contentTop),
     },
     backdrop: {
-      x: navWidth,
+      x: 0,
       y: contentTop,
-      width: Math.max(0, width - chatWidth - navWidth),
+      width: Math.max(0, width - chatWidth),
       height: Math.max(0, height - contentTop),
     },
   };
@@ -181,15 +152,12 @@ export function computePermissionBubbleRect(input: Rect, height: number, size: W
 }
 
 export function computeCapturePanel(size: WindowSize, options: LayoutOptions = {}): Rect | null {
-  if (options.captureOpen !== true) return null;
-  const section = options.section ?? 'home';
-  if (section !== 'home') return null;
+  if (options.captureOpen !== true || options.internalTab === true) return null;
 
   const width = Math.max(0, Math.floor(size.width));
   const height = Math.max(0, Math.floor(size.height));
-  const navWidth = resolveNavWidth(options);
   const chatWidth = resolveChatWidth(width, options);
-  const panelWidth = resolveCaptureWidth(width, navWidth, chatWidth, options);
+  const panelWidth = resolveCaptureWidth(width, chatWidth, options);
   if (panelWidth <= 0) return null;
   const right = width - chatWidth;
 

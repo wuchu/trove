@@ -43,9 +43,10 @@
   --text-on-primary: #ffffff;
 
   /* Glass material tints (macOS translucent chrome and chat) */
-  --glass-chrome-tint: #efefee9c;
+  --glass-chrome-tint: #efefee66;
   --glass-chat-tint: #efefeeb8;
-  --glass-edge: #ffffffb3;
+  --glass-address-tint: #ffffff8c;
+  --glass-edge: #ffffffcc;
   --glass-highlight: #ffffff66;
 
   /* Interaction */
@@ -155,9 +156,10 @@
   --primary: #f4eee7;
   --text-on-primary: #1f1f1f;
 
-  --glass-chrome-tint: #1f1f1f9c;
+  --glass-chrome-tint: #000000a6;
   --glass-chat-tint: #1f1f1fb8;
-  --glass-edge: #ffffff24;
+  --glass-address-tint: #2e2e2e99;
+  --glass-edge: #ffffff33;
   --glass-highlight: #ffffff1a;
 
   --interactive-hover: rgb(255 255 255 / 8%);
@@ -222,9 +224,10 @@
     --primary: #f4eee7;
     --text-on-primary: #1f1f1f;
 
-    --glass-chrome-tint: #1f1f1f9c;
+    --glass-chrome-tint: #000000a6;
     --glass-chat-tint: #1f1f1fb8;
-    --glass-edge: #ffffff24;
+    --glass-address-tint: #2e2e2e99;
+    --glass-edge: #ffffff33;
     --glass-highlight: #ffffff1a;
 
     --interactive-hover: rgb(255 255 255 / 8%);

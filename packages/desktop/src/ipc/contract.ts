@@ -9,7 +9,7 @@ import type {
 } from '../capture/types';
 import type { AgentProfile } from '../session/profiles';
 import type { AgentRun, AgentRunEvent, AgentRunEventRecord, AgentStep } from '../agent/types';
-import type { ChatDock, SectionId } from '../window/layout';
+import type { ChatDock } from '../window/layout';
 import type { ChatSnapshot, ChatThread } from '../copilot/types';
 import type { AutomationRunReason, AutomationTaskView } from '../automation/types';
 import type { ToolCategoryId } from '../agent/tools/catalog';
@@ -32,7 +32,6 @@ export type { CaptureTargetKind };
 export type CaptureStateSnapshot = CaptureSessionSnapshot;
 
 export type { ToolCategoryId };
-export type { SectionId };
 export type { ChatDock };
 export type { AgentProfile };
 export type { AgentRun, AgentRunEvent, AgentRunEventRecord, AgentStep };
@@ -84,7 +83,6 @@ export const IPC = {
   backendGetInfo: 'desktop:backend-get-info',
   backendRequest: 'desktop:backend-request',
   backendRestart: 'desktop:backend-restart',
-  openLibrary: 'desktop:open-library',
   download: 'desktop:download',
   viewSwitch: 'desktop:view-switch',
   sessionGetInfo: 'desktop:session-get-info',
@@ -151,12 +149,6 @@ export const IPC = {
   appSetLaunchAtLogin: 'desktop:app-set-launch-at-login',
   appSetLanguage: 'desktop:app-set-language',
   appGetHostLocale: 'desktop:app-get-host-locale',
-  sectionGetState: 'desktop:section-get-state',
-  sectionActivate: 'desktop:section-activate',
-  libraryToolbarGet: 'desktop:library-toolbar-get',
-  libraryToolbarPublish: 'desktop:library-toolbar-publish',
-  libraryToolbarCommand: 'desktop:library-toolbar-command',
-  navSetCollapsed: 'desktop:nav-set-collapsed',
   windowGetChrome: 'desktop:window-get-chrome',
   windowGetGlass: 'desktop:window-get-glass',
   windowToggleZoom: 'desktop:window-toggle-zoom',
@@ -204,9 +196,6 @@ export const EVENTS = {
   findResult: 'desktop:find-result',
   focusFind: 'desktop:focus-find',
   zoom: 'desktop:zoom',
-  section: 'desktop:section',
-  libraryToolbar: 'desktop:library-toolbar',
-  libraryToolbarCommand: 'desktop:library-toolbar-command-event',
   windowChrome: 'desktop:window-chrome',
   glass: 'desktop:glass',
   omniboxResults: 'desktop:omnibox-results',
@@ -236,6 +225,10 @@ export interface SessionInfo {
 
 export interface BrowserTabState {
   id: string;
+  /** A web page tab or a trusted `trove://` internal page tab. */
+  kind: 'page' | 'internal';
+  /** Internal route id when the tab shows a known route. */
+  route: string | null;
   title: string;
   url: string;
   loading: boolean;
@@ -261,41 +254,6 @@ export interface TabsState {
   tabs: BrowserTabState[];
   activeTabId: string | null;
 }
-
-export interface SectionSummary {
-  id: SectionId;
-  title: string;
-}
-
-export interface SectionState {
-  activeSection: SectionId;
-  navCollapsed: boolean;
-  sections: SectionSummary[];
-}
-
-export interface SectionActionResult {
-  ok: boolean;
-  error?: string;
-  section?: SectionState;
-}
-
-export type LibraryViewState = 'active' | 'trash';
-
-/**
- * Status controls the media library publishes for the title band. The title
- * band lives in the trusted chrome view, while the library renders in its own
- * section view, so the main process relays this state between the two.
- */
-export interface LibraryToolbarState {
-  ready: boolean;
-  view: LibraryViewState;
-  total: number;
-  trashCount: number;
-  trashSize: number;
-  vfsConnected: boolean;
-}
-
-export type LibraryToolbarCommand = { type: 'set-view'; view: LibraryViewState };
 
 export interface TabCreateInput {
   url?: string | null;
@@ -384,8 +342,6 @@ export interface AppPreferences {
   chatSelection: ChatSelection | null;
   chatPermissionMode: ChatPermissionMode;
   captureOpen: boolean;
-  activeSection: SectionId;
-  navCollapsed: boolean;
   searchEngine: SearchEngineId;
   themeMode: ThemeMode;
   language: AppLanguage | null;
@@ -477,10 +433,15 @@ export interface WindowChromeState {
 /** macOS translucent-material backend currently driving the window. */
 export type GlassBackend = 'liquid' | 'vibrancy' | 'opaque';
 
+/** `classic` is the pre-macOS-26 visual-effect material. */
+export type GlassMaterialStyle = 'clear' | 'regular' | 'classic' | 'none';
+
 export interface GlassState {
   /** True when the native material is visible behind the chrome and chat. */
   active: boolean;
   backend: GlassBackend;
+  /** Which material renders behind the chrome; `none` when glass is off. */
+  materialStyle: GlassMaterialStyle;
   /** Human-readable reason for the current backend/active choice. */
   reason: string;
   fullscreen: boolean;
@@ -810,44 +771,6 @@ export interface DiagnosticsReport {
 
 export interface DiagnosticsReportResult extends IpcResult {
   report?: DiagnosticsReport;
-}
-
-export function sanitizeLibraryToolbarState(raw: unknown): LibraryToolbarState | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const value = raw as Record<string, unknown>;
-  const view =
-    value.view === 'active' || value.view === 'trash' ? (value.view as LibraryViewState) : null;
-  const readCount = (input: unknown): number | null =>
-    typeof input === 'number' && Number.isFinite(input) && input >= 0 ? Math.floor(input) : null;
-  const total = readCount(value.total);
-  const trashCount = readCount(value.trashCount);
-  const trashSize = readCount(value.trashSize);
-  if (
-    typeof value.ready !== 'boolean' ||
-    view === null ||
-    typeof value.vfsConnected !== 'boolean' ||
-    total === null ||
-    trashCount === null ||
-    trashSize === null
-  ) {
-    return null;
-  }
-  return {
-    ready: value.ready,
-    view,
-    total,
-    trashCount,
-    trashSize,
-    vfsConnected: value.vfsConnected,
-  };
-}
-
-export function sanitizeLibraryToolbarCommand(raw: unknown): LibraryToolbarCommand | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const value = raw as Record<string, unknown>;
-  if (value.type !== 'set-view') return null;
-  if (value.view !== 'active' && value.view !== 'trash') return null;
-  return { type: 'set-view', view: value.view };
 }
 
 export function normalizeNavigationUrl(raw: string): string | null {

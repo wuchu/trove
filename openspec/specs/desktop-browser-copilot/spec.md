@@ -1,29 +1,32 @@
 # desktop-browser-copilot Specification
 
 ## Purpose
-TBD - created by archiving change add-global-browser-copilot. Update Purpose after archive.
+Defines the global Copilot chat surface, its tab context awareness across page and internal
+tabs, and the ownership, takeover, and safety rules for browser tools.
+
 ## Requirements
+
 ### Requirement: Global copilot chat panel
 
-The desktop application SHALL provide a global copilot chat surface as the sole right-side Chat surface, presented in a dedicated chat sidecar window in windowed mode and a docked right column when the main window is fullscreen or has insufficient space beside it. The surface SHALL be available across all navigation destinations (首页 / 媒体库 / 设置), SHALL be collapsible through a fixed top-right control, and SHALL NOT contain secondary 捕获/下载/设置 sections.
+The desktop application SHALL provide a global copilot chat surface as the sole right-side Chat surface, presented in a dedicated chat sidecar window in windowed mode and a docked right column when the main window is fullscreen or has insufficient space beside it. The surface SHALL be available regardless of the active tab's kind, SHALL be collapsible through a fixed top-right control, and SHALL NOT contain secondary 捕获/下载/设置 sections.
 
 #### Scenario: Chat across destinations
 
-- **WHEN** the user switches between Home page tabs or between navigation destinations (媒体库 / 设置)
+- **WHEN** the user switches between page tabs or internal tabs
 - **THEN** the copilot chat history and composer SHALL remain available
 - **AND** the application SHALL NOT show a dedicated Agent tab or sidebar secondary sections
 
 #### Scenario: Chat without a page
 
-- **WHEN** no page is loaded or a non-Home destination is active
+- **WHEN** no page is loaded or an internal page is active
 - **THEN** the copilot surface SHALL remain usable for typing and reading history
 
 #### Scenario: Collapse chat
 
-- **WHEN** the user activates the Chat toggle in the fixed top-right control while any destination is active
+- **WHEN** the user activates the Chat toggle in the fixed top-right control while any tab is active
 - **THEN** a floating chat SHALL be hidden, or a docked chat SHALL collapse, and the conversation SHALL remain persisted
 - **AND** expanding it SHALL restore the conversation
-- **AND** the active destination's content width SHALL change only in the docked presentation
+- **AND** the active tab's content width SHALL change only in the docked presentation
 
 #### Scenario: Empty conversation
 
@@ -71,7 +74,7 @@ The application SHALL persist conversations as ordered messages and turns scoped
 
 ### Requirement: Active-tab browser tools
 
-Copilot browser and media tools SHALL operate on the active page tab by default and MAY accept an explicit page-tab ID. Section views SHALL be excluded from targets.
+Copilot browser and media tools SHALL operate on the active page tab by default and MAY accept an explicit page-tab ID. Internal tabs SHALL NOT be valid page-content or capture targets.
 
 #### Scenario: Observe the active page tab
 
@@ -80,9 +83,9 @@ Copilot browser and media tools SHALL operate on the active page tab by default 
 
 #### Scenario: A non-Home section is active
 
-- **WHEN** a non-Home destination (媒体库 / 设置) is active and the assistant calls a browser tool without a tab ID
+- **WHEN** an internal tab is active and the assistant calls a page-content or capture tool without a tab ID
 - **THEN** the tool SHALL target the last active page tab or return a structured request for the user to choose
-- **AND** it SHALL NOT target the section view
+- **AND** it SHALL NOT read, navigate, or capture the internal page
 
 #### Scenario: Operate a specific tab
 
@@ -92,12 +95,12 @@ Copilot browser and media tools SHALL operate on the active page tab by default 
 
 ### Requirement: Tab control and ownership
 
-The application SHALL let the assistant list page tabs, open a new page tab, activate a page tab, and close tabs it owns. Section views SHALL be invisible to AI tab tools, and user-owned tabs SHALL be protected from silent closure.
+The application SHALL let the assistant list tabs, open a new page tab, and activate any tab, and SHALL let it close only tabs it owns. Internal tabs SHALL be listed and activatable but SHALL NOT be closable by AI tools and SHALL NOT be page-content targets. User-owned tabs SHALL be protected from silent closure.
 
 #### Scenario: List page tabs
 
 - **WHEN** the assistant asks for the tab list
-- **THEN** it SHALL receive only page tabs with ID, title, URL, loading/error state, active flag, and owner
+- **THEN** it SHALL receive every open tab with ID, title, URL, kind, loading/error state, active flag, and owner
 
 #### Scenario: Open and activate
 
@@ -107,8 +110,9 @@ The application SHALL let the assistant list page tabs, open a new page tab, act
 
 #### Scenario: Section view protection
 
-- **WHEN** the assistant requests tab operations
-- **THEN** section views SHALL NOT be listed, activated, or closed by AI tools
+- **WHEN** the assistant requests tab operations while an internal tab exists
+- **THEN** activating the internal tab SHALL be allowed
+- **AND** closing it, navigating it, or reading its content SHALL NOT be allowed through AI tools
 
 #### Scenario: Close a user-owned tab
 
@@ -190,7 +194,7 @@ The application SHALL allow at most one blocking copilot run at a time and SHALL
 
 ### Requirement: Tab context awareness
 
-The copilot SHALL know the current page-tab list, active tab, and when the active tab is an app page, and SHALL be told when the user changes the active tab.
+The copilot SHALL know the current tab list, active tab, and when the active tab is an internal page, and SHALL be told when the user changes the active tab.
 
 #### Scenario: User switches page tabs
 
@@ -200,14 +204,14 @@ The copilot SHALL know the current page-tab list, active tab, and when the activ
 
 #### Scenario: User switches to a section
 
-- **WHEN** the user activates 媒体库/设置 during a conversation
-- **THEN** the chat context SHALL identify the last active page tab as the AI target
-- **AND** AI tab tools SHALL continue to operate only on page tabs
+- **WHEN** the user activates an internal tab during a conversation
+- **THEN** the chat context SHALL identify the internal tab as active and the last active page tab as the AI page target
+- **AND** AI page tools SHALL continue to operate only on page tabs
 
 #### Scenario: Ambiguous multi-tab request
 
-- **WHEN** the user refers to another page tab by title or URL
-- **THEN** the assistant SHALL resolve it through the page-tab list or ask the user to choose
+- **WHEN** the user refers to another tab by title or URL
+- **THEN** the assistant SHALL resolve it through the tab list or ask the user to choose
 
 ### Requirement: Permission-mode enforcement
 
@@ -233,4 +237,3 @@ The application SHALL enforce the chat permission mode on tool execution: `auto`
 - **WHEN** any mode is selected and a call violates domain policy or targets an unregistered tool
 - **THEN** the tool guard SHALL reject the call
 - **AND** no approval SHALL override that rejection
-

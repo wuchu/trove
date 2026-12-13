@@ -51,8 +51,6 @@ import type {
   CopilotState,
   FindResultState,
   GlassState,
-  LibraryToolbarCommand,
-  LibraryToolbarState,
   MediaCandidate,
   NavigationState,
   OmniboxAcceptInput,
@@ -72,9 +70,6 @@ import type {
   PermissionRequestState,
   SitePermissionDecision,
   SearchEngineId,
-  SectionActionResult,
-  SectionId,
-  SectionState,
   SessionInfo,
   TabActionResult,
   TabsState,
@@ -153,8 +148,6 @@ export type {
   CopilotState,
   FindResultState,
   GlassState,
-  LibraryToolbarCommand,
-  LibraryToolbarState,
   MediaCandidate,
   NavigationState,
   OmniboxAcceptInput,
@@ -174,9 +167,6 @@ export type {
   PermissionRequestState,
   SitePermissionDecision,
   SearchEngineId,
-  SectionActionResult,
-  SectionId,
-  SectionState,
   SessionInfo,
   TabActionResult,
   TabsState,
@@ -291,7 +281,6 @@ export interface DesktopApi {
   backendRequest(method: string, params?: Record<string, unknown>): Promise<BackendRequestResponse>;
   backendRestart(): Promise<BackendRestartResult>;
 
-  openLibrary(): Promise<unknown>;
   download(url: string, filename?: string): Promise<unknown>;
   viewSwitch(view: 'page' | 'agent'): Promise<unknown>;
 
@@ -353,12 +342,6 @@ export interface DesktopApi {
   appGetPanelState(): Promise<PanelStateResult>;
   setChromePopover(open: boolean): Promise<IpcResult>;
 
-  sectionGetState(): Promise<SectionState>;
-  sectionActivate(section: SectionId): Promise<SectionActionResult>;
-  libraryToolbarGet(): Promise<LibraryToolbarState>;
-  libraryToolbarPublish(state: LibraryToolbarState): Promise<IpcResult>;
-  libraryToolbarCommand(command: LibraryToolbarCommand): Promise<IpcResult>;
-  navSetCollapsed(collapsed: boolean): Promise<SectionActionResult>;
   getWindowChrome(): Promise<WindowChromeState>;
   getGlass(): Promise<GlassState>;
   toggleWindowZoom(): Promise<IpcResult>;
@@ -427,9 +410,6 @@ export interface DesktopApi {
   onFocusFind(callback: () => void): () => void;
   onZoom(callback: (zoom: ZoomState) => void): () => void;
   onPanels(callback: (state: PanelState) => void): () => void;
-  onSection(callback: (state: SectionState) => void): () => void;
-  onLibraryToolbar(callback: (state: LibraryToolbarState) => void): () => void;
-  onLibraryToolbarCommand(callback: (command: LibraryToolbarCommand) => void): () => void;
   onWindowChrome(callback: (state: WindowChromeState) => void): () => void;
   onGlass(callback: (state: GlassState) => void): () => void;
   onOmniboxResults(callback: (results: OmniboxResults) => void): () => void;

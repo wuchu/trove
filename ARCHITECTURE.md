@@ -11,10 +11,11 @@ Trove（Electron，macOS）是唯一入口：浏览器壳、捕获宿主、Agent
 ```
 主窗口（BaseWindow）
 ├─ chromeView — trusted renderer，覆盖全窗口
-│  ├─ title band：44px 全宽，左侧预留 80px 交通灯区，含标签条/分区标题/Chat 开关
-│  └─ left rail（56↔200 可折叠）· top bar/地址栏 · modal
-├─ 首页：page WebContentsView ×N + omnibox overlay view + 单个共享 captureView（320）
-└─ 分区：媒体库 / 标签 / 自动任务 / 设置 — singleton section WebContentsView，只挂载 active
+│  ├─ title band：44px 全宽，左侧预留 80px 交通灯区，恒定标签条 + Chat 开关
+│  └─ toolbar：地址行 · 导航/查找/缩放 · Capture 开关 · modal
+├─ 内容：page WebContentsView ×N 与 trove:// 内部页 WebContentsView ×N
+│         + omnibox overlay view + 单个共享 captureView（320，仅网页标签）
+└─ 无左导航 rail、无 singleton 分区视图；trove:// 由主进程协议服务
 
 Chat sidecar（第二个 BaseWindow）
 └─ frameless、opaque、400px 宽，跟随主窗口高度/顶边/移动；floating | docked | off
@@ -35,15 +36,15 @@ Backend utilityProcess（pnpm deploy 的 packages/app）
 关键决策：
 
 - **UI 独立成包**：所有桌面 UI HTML、React/TypeScript 组件与样式位于 `packages/ui`，由 Vite 多页构建到 `packages/desktop/renderer/ui/`；`packages/desktop` 只保留主进程与 preload。开发期 `pnpm dev` 同时启动 Vite dev server 与 Electron；`pnpm dev:desktop:ui` 只保留桌面侧。Electron 加载本地 Vite dev server 获得 Fast Refresh；打包运行只加载 `file://` 产物。
-- **单窗口 + 全局导航**：左侧 rail 是唯一的应用级导航（首页/媒体库/标签/自动任务/设置）。`BrowserTabModel` 只管理 page tabs；分区是 singleton section views，不再创建 BrowserWindow 或 tab-strip app tab；只挂载 active 的 `WebContentsView`（`src/browser/app-routes.ts`）。
+- **单窗口 + 全局标签导航**：标题栏标签条是唯一的应用级导航。`BrowserTabModel` 同时管理 page tabs 与 `trove://` 内部页（起始页/媒体库/标签/自动任务/设置）；内部页是一等标签，可重复打开、随会话恢复、关闭即销毁视图。路由表在 `src/browser/internal-routes.ts`，`trove:` scheme 由 `src/trove-protocol.ts` 在 `persist:ui` 会话上服务和代理。
 - **Chat 是独立 sidecar**：`chat-host/chat-window.ts` 的 `ChatWindowHost` 用一个 frameless、opaque、400px 宽的 `BaseWindow` 承载聊天，跟随主窗口高度、顶边与移动；`floating` / `docked` / `off` 三态，主窗口全屏或右侧空间不足时退回 docked 右栏。窗口层级由原生插件 `window-order.ts` 维护。聊天渠道经 `ipc/sender-gate.ts` 限制只接受该窗口的调用。
-- **自定义标题栏**：macOS 窗口使用 `titleBarStyle: 'hiddenInset'` 保留原生交通灯；顶部 44px 全宽 title band 左侧预留 80px 交通灯区，Home 标签条、非 Home 分区标题和 Chat 开关都在 band 内。rail、Chat 列与内容区从 band 下沿开始，全屏时预留区收起。布局常量集中在 `window/layout.ts`（titlebar 44、rail 56↔200、chat dock 400、capture panel 320）。
-- **macOS 毛玻璃**：`window/glass.ts` 选择材质后端——macOS 26+ 使用 `window_order` 原生插件里的 `NSGlassEffectView` 分区玻璃（title band、Home 地址行、rail、dock 的 Chat 列；浮动 Chat 是整窗 16px 圆角区域）；插件缺失或系统较旧时退回 Electron `vibrancy: 'under-window'`。窗口透明、渲染器画布透明，玻璃区域位于 `contentView` 最底层且不参与命中测试。全屏、Reduce Transparency、`BMR_DISABLE_GLASS=1` 与非 macOS 平台退回不透明表面；主题切换通过 `nativeTheme.themeSource` + 原生 tint + CSS `--glass-*` 变量（含 `prefers-reduced-transparency` 兜底）同步。
+- **自定义标题栏**：macOS 窗口使用 `titleBarStyle: 'hiddenInset'` 保留原生交通灯；顶部 44px 全宽 title band 左侧预留 80px 交通灯区，标签条与 Chat 开关始终在 band 内；地址行在 band 下方恒常显示，Chat 列与内容区从 band 下沿开始，全屏时预留区收起。布局常量集中在 `window/layout.ts`（titlebar 44、toolbar 52、chat dock 400、capture panel 320）。
+- **macOS 毛玻璃**：`window/glass.ts` 选择材质后端——macOS 26+ 使用 `window_order` 原生插件里的 `NSGlassEffectView` 分区玻璃（title band、地址行 toolbar、dock 的 Chat 列；浮动 Chat 是整窗 16px 圆角区域）；插件缺失或系统较旧时退回 Electron `vibrancy: 'under-window'`。窗口透明、渲染器画布透明，玻璃区域位于 `contentView` 最底层且不参与命中测试。全屏、Reduce Transparency、`BMR_DISABLE_GLASS=1` 与非 macOS 平台退回不透明表面；主题切换通过 `nativeTheme.themeSource` + 原生 tint + CSS `--glass-*` 变量（含 `prefers-reduced-transparency` 兜底）同步。
 - **窗口几何持久化**：`window/window-state.ts` 记录并恢复主窗口位置尺寸；`persist:web` 会话跨重启保留站点登录态。
-- **首页拥有浏览器**：page-tab strip、地址栏、active page 视图和底部 Capture 面板只在首页出现；浏览器标签仅用于浏览外部网页。
+- **标签同权**：网页标签与 `trove://` 内部页共享同一标签条、地址栏与历史；内部页与网页标签的切换在同一标签内换 view（信任边界处清空该标签历史）。Capture 面板与站点权限只属于网页标签。
 - **地址栏是 omnibox**：用户输入先经 `resolveOmniboxInput` 判定为 URL 或搜索（默认 Google；`localhost`/IP 使用 http；`Cmd/Ctrl+Enter` 强制 URL，`Alt+Enter` 新标签）。候选来自已打开的用户标签与本地 SQLite 历史，由独立的 trusted overlay `WebContentsView` 渲染在地址栏正下方，只覆盖自身矩形，页面不缩放、不重排。
 - **本地浏览历史**：`userData/omnibox-history.db` 记录用户页面标签的主框架 http(s) 导航、标题和输入次数，上限 5000 条，仅保存在本机；历史用于地址栏排序与内联补全，可在设置中清除。
-- **可折叠 rail**：rail 可折叠（56px ↔ 200px）；底部 Capture 面板仅首页显示，切换分区时后台捕获不中断。
+- **内部页即标签**：`trove://start/` 是默认新标签页，提供搜索与四个快捷入口；关闭内部页只销毁其视图，自动任务、媒体入库与 AI 处理等后台工作不受影响。
 - **共享登录**：AI 默认操作 active tab 的 `persist:web`；独立运行使用 agent-owned 隔离分区 `isolated-<id>` 并在结束时清理（`session/profiles.ts`）。
 - **全局 Copilot**：`CopilotManager` 将消息转成 turn/run，工具步骤以卡片展示；支持排队、中断并发送、暂停/恢复/接管/停止；权限模式 `auto | ask | full`。
 - **可观察/可接管**：`AgentRunManager` + `AgentRunStore`（`userData/agent-runs.db`）持久化 run/step/event，`ChatStore` 在同一库持久化 thread/message/turn；Dock/Tray 反映进度；`SignInMonitor` 在登录/验证码或需要用户输入时触发等待接管。
@@ -102,7 +103,7 @@ Trove（Electron main）
 
 ### 0. UI（`packages/ui`）
 
-- **职责**：桌面渲染层的唯一来源——信任壳（rail、标签条、地址栏、查找、模态）、分区页（媒体库/标签/自动任务/设置）、捕获面板、Copilot 聊天岛、omnibox 建议 overlay、静态 start/error 页，以及 typed preload bridge。
+- **职责**：桌面渲染层的唯一来源——信任壳（标签条、地址栏、查找、模态）、内部页（起始页/媒体库/标签/自动任务/设置）、捕获面板、Copilot 聊天岛、omnibox 建议 overlay、静态 start/error 页，以及 typed preload bridge。
 - **页面入口**：`pages/index.html`（shell）、`library.html`、`tags.html`、`automations.html`、`desktop-settings.html`、`capture.html`、`chat.html`、`omnibox.html`、`static/`。
 - **设置分区**：以 Tabs 组织——通用 / AI / 捕获 / 存储与数据 / 诊断；AI 标签内含 provider 配置、聊天人格、工具目录卡片与技能卡片。
 - **技术**：React 18、TypeScript、Ant Design 6 + `@ant-design/x`、Vite 多页构建；信任页允许 antd 的 CSS-in-JS 内联样式，脚本仍限制为本地来源。
@@ -177,7 +178,7 @@ buffer-only
 - `agent/tools/`：`browser-tools.ts` / `media-tools.ts` / `tab-tools.ts` 加 WebContents 页面适配器；`catalog.ts` 定义预设工具的五类目录——浏览器与 CDP、媒体库、AI 工作区、媒体捕获、运行辅助，并把 `process_media` 标为自动任务专用但需通过策略守卫。
 - `tool-catalog/ipc.ts`：工具启停的 IPC 面；被禁用的预设工具既不提供给模型也不执行，禁用集合持久化在 profile 级偏好并广播给所有 UI 表面。
 - `skills/`：AI 工作区 `skills/` 目录扫描（子目录含 `SKILL.md` 或直接 `.md`，不递归 skill root，跳过隐藏项与 `node_modules`，realpath 越界即忽略）；校验 name（小写字母/数字/单连字符，≤64）与 description（≤1024），正文 ≤32 KiB，最多索引 50 个、索引 ≤16 KiB，超限或非法条目带诊断跳过而不影响运行。
-- 浏览器工具仅覆盖导航/观察/媒体，不含 click/type/JS 注入；section views 对 AI 不可见；关闭用户标签需要确认。
+- 浏览器工具仅覆盖导航/观察/媒体，不含 click/type/JS 注入；内部页可被列出/激活，但页面读取、捕获与关闭不会通过 AI 工具执行；关闭用户标签需要确认。
 
 ### 5. 媒体视觉（`packages/app/src/vision`）
 
@@ -539,7 +540,7 @@ packages/i18n/src/locales/en.ts   ← Record<MessageKey, string>，漏译即编�
 
 | 中文           | English        |
 | -------------- | -------------- |
-| 首页           | Home           |
+| 起始页         | Start page     |
 | 媒体库         | Library        |
 | 标签           | Tags           |
 | 自动任务       | Automations    |

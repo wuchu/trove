@@ -54,10 +54,7 @@ function formatEvent(event: CaptureEvent): string {
 }
 
 function hasAppTab(state: TabsState | null): boolean {
-  const active = state?.tabs.find((tab) => tab.active) as
-    | (TabsState['tabs'][number] & { kind?: string })
-    | undefined;
-  return active?.kind === 'app';
+  return state?.tabs.find((tab) => tab.active)?.kind === 'internal';
 }
 
 function kindGlyph(kind: string | undefined): string {

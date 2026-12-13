@@ -22,7 +22,7 @@ pnpm --filter desktop dist:mac
 
 ## 能力
 
-- **单窗口 + 全局导航**：左侧 rail 是唯一的应用级导航（首页 / 媒体库 / 标签 / 自动任务 / 设置），分区以 `WebContentsView` 形式挂载在同一窗口内，不再弹独立控制台。
+- **单窗口 + 全局标签导航**：标题栏标签条是唯一的应用级导航；网页标签与 `trove://` 内部页（起始页 / 媒体库 / 标签 / 自动任务 / 设置）同权——可重复打开、随会话恢复、关闭即销毁视图，不再弹独立控制台。
 - **多标签浏览**：omnibox 地址栏（URL/搜索判定 + 本地历史补全）、页内查找、缩放、右键菜单、崩溃与会话恢复、自定义标题栏与 macOS 液态玻璃。
 - **按标签捕获**：每个页面标签拥有独立的捕获会话，可并发进行；底部捕获面板跟随当前标签实时切换。支持图片、视频 re-download、buffer-only 区间组装与音视频 mux。
 - **Copilot**：Chat 是独立的 macOS sidecar 窗口（空间不足或全屏时退回右栏 dock），跨分区可用；支持工具调用卡片、审批/暂停/恢复/接管/停止、排队与流式中插话。
@@ -90,7 +90,7 @@ ${BMR_HOME:-~/.capture-browser}/
 
 ```
 Trove（Electron main）
-├─ BrowserTabModel · section views · omnibox · history · media:// · glass · tray
+├─ BrowserTabModel · trove:// internal pages · omnibox · history · media:// · trove:// · glass · tray
 ├─ CaptureManager（每标签一个 runner，PageSession over CDP）
 ├─ PiAgentHost（utilityProcess）· Copilot · AgentRunManager
 ├─ AutomationScheduler / AutomationService（触发器 → 无人值守 run）

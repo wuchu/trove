@@ -200,10 +200,18 @@ NSView* createGlassEffectView() {
   return fallback;
 }
 
-void applyEffectOptions(NSNumber* key, CGFloat cornerRadius, NSString* tint, CGFloat tintAlpha) {
+void applyEffectOptions(NSNumber* key, CGFloat cornerRadius, NSString* tint, CGFloat tintAlpha,
+                        NSString* style) {
   NSView* effect = gRegionEffects[key];
   NSView* container = gRegionContainers[key];
   if (effect == nil || container == nil) return;
+
+  // NSGlassEffectViewStyleClear keeps the desktop readable through the chrome;
+  // NSVisualEffectView has no matching property and ignores this.
+  if ([effect respondsToSelector:NSSelectorFromString(@"setStyle:")]) {
+    NSInteger styleValue = [style isEqualToString:@"clear"] ? 1 : 0;
+    [effect setValue:@(styleValue) forKey:@"style"];
+  }
 
   if (cornerRadius > 0) {
     container.wantsLayer = YES;
@@ -286,15 +294,18 @@ napi_value AddRegion(napi_env env, napi_callback_info info) {
   double cornerRadius = 0;
   double tintAlpha = 0.2;
   std::string tint;
+  std::string style;
   readOptionalNumber(env, args[2], "cornerRadius", &cornerRadius);
   readOptionalNumber(env, args[2], "tintAlpha", &tintAlpha);
   readOptionalString(env, args[2], "tint", &tint);
+  readOptionalString(env, args[2], "style", &style);
   cornerRadius = std::max(0.0, cornerRadius);
   tintAlpha = std::min(1.0, std::max(0.0, tintAlpha));
 
   ensureRegionRegistry();
   NSNumber* key = @(gNextRegionId++);
   NSString* tintString = tint.empty() ? nil : [NSString stringWithUTF8String:tint.c_str()];
+  NSString* styleString = style.empty() ? @"regular" : [NSString stringWithUTF8String:style.c_str()];
 
   runOnMain(^{
     NSView* content = window.contentView;
@@ -315,7 +326,7 @@ napi_value AddRegion(napi_env env, napi_callback_info info) {
     gRegionEffects[key] = effect;
     gRegionFrames[key] = [NSValue valueWithRect:rect];
     gRegionWindows[key] = [NSValue valueWithPointer:(__bridge void*)window];
-    applyEffectOptions(key, cornerRadius, tintString ?: @"", tintAlpha);
+    applyEffectOptions(key, cornerRadius, tintString ?: @"", tintAlpha, styleString);
     applyRegionFrame(key);
   });
 
@@ -360,9 +371,11 @@ napi_value SetRegionOptions(napi_env env, napi_callback_info info) {
   double cornerRadius = 0;
   double tintAlpha = 0.2;
   std::string tint;
+  std::string style;
   readOptionalNumber(env, args[1], "cornerRadius", &cornerRadius);
   readOptionalNumber(env, args[1], "tintAlpha", &tintAlpha);
   readOptionalString(env, args[1], "tint", &tint);
+  readOptionalString(env, args[1], "style", &style);
   cornerRadius = std::max(0.0, cornerRadius);
   tintAlpha = std::min(1.0, std::max(0.0, tintAlpha));
 
@@ -370,8 +383,9 @@ napi_value SetRegionOptions(napi_env env, napi_callback_info info) {
   NSNumber* key = @(regionId);
   if (gRegionContainers[key] == nil) return makeBoolean(env, false);
   NSString* tintString = tint.empty() ? @"" : [NSString stringWithUTF8String:tint.c_str()];
+  NSString* styleString = style.empty() ? @"regular" : [NSString stringWithUTF8String:style.c_str()];
   runOnMain(^{
-    applyEffectOptions(key, cornerRadius, tintString, tintAlpha);
+    applyEffectOptions(key, cornerRadius, tintString, tintAlpha, styleString);
   });
   return makeBoolean(env, true);
 }

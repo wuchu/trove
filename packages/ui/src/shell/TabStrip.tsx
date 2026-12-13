@@ -4,10 +4,15 @@ import {
   CloseOutlined,
   ExclamationCircleOutlined,
   GlobalOutlined,
+  HomeOutlined,
   LoadingOutlined,
+  PictureOutlined,
   PlusOutlined,
   RobotOutlined,
+  SettingOutlined,
   SoundOutlined,
+  TagsOutlined,
+  ThunderboltOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import { desktopApi, type BrowserTabState } from '../bridge/types';
@@ -59,6 +64,23 @@ function useFaviconDataUrl(faviconUrl: string | null): string | null {
   return dataUrl;
 }
 
+function internalRouteIcon(route: string | null) {
+  switch (route) {
+    case 'start':
+      return <HomeOutlined />;
+    case 'library':
+      return <PictureOutlined />;
+    case 'tags':
+      return <TagsOutlined />;
+    case 'automations':
+      return <ThunderboltOutlined />;
+    case 'settings':
+      return <SettingOutlined />;
+    default:
+      return <GlobalOutlined />;
+  }
+}
+
 function IdentitySlot({ tab }: { tab: BrowserTabState }) {
   const { t } = useI18n();
   const dataUrl = useFaviconDataUrl(tab.faviconUrl);
@@ -85,6 +107,13 @@ function IdentitySlot({ tab }: { tab: BrowserTabState }) {
     return (
       <span className="tab-identity is-insecure" title={t('shell.tabInsecure')} aria-hidden="true">
         <WarningOutlined />
+      </span>
+    );
+  }
+  if (tab.kind === 'internal') {
+    return (
+      <span className="tab-identity tab-tile tab-tile-app" title={tab.url} aria-hidden="true">
+        {internalRouteIcon(tab.route)}
       </span>
     );
   }
@@ -190,6 +219,7 @@ export function TabStrip({
               tab.loading ? 'loading' : '',
               tab.error ? 'error' : '',
               tab.owner === 'agent' ? 'tab-ai' : '',
+              tab.kind === 'internal' ? 'tab-internal' : '',
             ]
               .filter(Boolean)
               .join(' ')}

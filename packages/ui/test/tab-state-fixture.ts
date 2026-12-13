@@ -9,6 +9,8 @@ export function makeTab(overrides: Partial<BrowserTabState> = {}): BrowserTabSta
   const id = overrides.id ?? 'tab-1';
   return {
     id,
+    kind: 'page',
+    route: null,
     title: 'Example',
     url: 'https://example.com/',
     loading: false,

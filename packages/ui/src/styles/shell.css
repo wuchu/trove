@@ -17,14 +17,8 @@ body {
     sans-serif;
 }
 
-/* Rail column width driving the navigation rail and toolbar offset. */
 body {
-  --rail-width: 56px;
   --chat-dock-width: 0px;
-}
-
-body.nav-expanded {
-  --rail-width: 200px;
 }
 
 /* Docked chat column width; must match CHAT_DOCK_WIDTH in
@@ -40,27 +34,9 @@ body.chat-docked {
   display: flex;
   align-items: stretch;
   height: var(--titlebar-height);
-  background: var(--panel);
+  background: var(--surface-frame);
   -webkit-app-region: drag;
   user-select: none;
-}
-
-#titleband::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: var(--rail-width);
-  right: 0;
-  height: 1px;
-  background: var(--line);
-}
-
-body.section-home #titleband {
-  background: var(--surface-frame);
-}
-
-body.section-home #titleband::after {
-  display: none;
 }
 
 #titleband-reserve {
@@ -74,45 +50,16 @@ body:not(.custom-titlebar) #titleband-reserve {
   width: 0;
 }
 
-#titleband-title {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  padding: 0 16px;
-}
-
-.profile-badge {
-  margin-left: 8px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
-  background: color-mix(in srgb, var(--warning) 14%, transparent);
-  color: var(--warning);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  line-height: 16px;
-  white-space: nowrap;
-}
-
-.profile-badge.profile-test {
-  border-color: color-mix(in srgb, var(--info) 45%, transparent);
-  background: color-mix(in srgb, var(--info) 14%, transparent);
-  color: var(--info);
-}
-
 #toolbar {
   position: fixed;
   top: var(--titlebar-height);
-  left: var(--rail-width);
+  left: 0;
   right: var(--chat-dock-width);
   height: 52px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   background: var(--panel);
-  border-bottom: 1px solid var(--line);
 }
 
 .tab-strip {
@@ -464,7 +411,7 @@ button:disabled {
   flex: 1;
   height: 32px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--surface-input);
   color: var(--fg);
@@ -479,7 +426,7 @@ button:disabled {
 .permission-badge {
   position: absolute;
   top: 50%;
-  right: 4px;
+  right: 10px;
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
@@ -1468,132 +1415,8 @@ body.capture-panel-page #capture .capture-log {
 }
 
 /* ----------------------------------------------------------------------- */
-/* Global navigation rail                                                  */
-/* ----------------------------------------------------------------------- */
-
-#nav-rail {
-  position: fixed;
-  top: var(--titlebar-height);
-  left: 0;
-  bottom: 0;
-  z-index: 6;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  width: var(--rail-width);
-  background: var(--panel);
-  border-right: 1px solid var(--line);
-}
-
-#nav-items {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 6px;
-}
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.nav-item:hover {
-  background: var(--interactive-hover);
-  color: var(--fg);
-}
-
-.nav-item.active {
-  background: var(--selection-bg);
-  color: var(--fg);
-}
-
-.nav-capture-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  margin-left: auto;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--danger);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-}
-
-body.nav-collapsed .nav-capture-badge {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  margin-left: 0;
-}
-
-body.nav-collapsed .nav-item {
-  position: relative;
-}
-
-.nav-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  font-size: 16px;
-}
-
-body.nav-collapsed .nav-label {
-  display: none;
-}
-
-body.nav-collapsed .nav-item {
-  justify-content: center;
-  padding: 0;
-}
-
-#nav-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
-  margin: 8px;
-  font-size: 15px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-#nav-toggle:hover {
-  background: var(--interactive-hover);
-  color: var(--fg);
-}
-
-/* ----------------------------------------------------------------------- */
 /* Title band + chrome insets                                              */
 /* ----------------------------------------------------------------------- */
-
-#section-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-body:not(.section-home) #toolbar {
-  display: none;
-}
 
 /* Chat toggle lives at the trailing edge of the title band. */
 #global-controls {
@@ -1627,75 +1450,6 @@ body:not(.section-home) #toolbar {
 #global-controls button.active {
   background: var(--selection-bg);
   color: var(--fg);
-}
-
-/* Media library status controls hosted at the trailing edge of the title band. */
-#library-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-  -webkit-app-region: no-drag;
-}
-
-.library-view-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--surface-inset);
-}
-
-.library-view-switch button {
-  height: 24px;
-  min-width: 0;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.library-view-switch button:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--surface-card-soft);
-  color: var(--fg);
-}
-
-.library-view-switch button.active {
-  background: var(--selection-bg);
-  color: var(--fg);
-}
-
-.library-meta {
-  white-space: nowrap;
-}
-
-.library-vfs {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.library-vfs-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-}
-
-.library-vfs.ok .library-vfs-dot {
-  background: var(--success);
-}
-
-.library-vfs.off .library-vfs-dot {
-  background: var(--danger);
 }
 
 .shell-error {
@@ -1751,57 +1505,36 @@ body.backend-notice-active .shell-error {
 
 /* The native material sits behind the web view; these bands only tint it. */
 body.window-glass #titleband,
-body.window-glass #toolbar,
-body.window-glass #nav-rail {
-  background: var(--glass-chrome-tint);
-}
-
-body.window-glass.section-home #titleband {
-  background: var(--glass-chrome-tint);
-  box-shadow: inset 0 -1px 0 var(--glass-edge);
-}
-
 body.window-glass #toolbar {
-  border-bottom-color: var(--glass-edge);
-}
-
-body.window-glass #titleband::after {
-  background: var(--glass-edge);
-}
-
-body.window-glass #nav-rail {
-  border-right-color: var(--glass-edge);
+  background: var(--glass-chrome-tint);
 }
 
 body.window-glass .tab.active {
   background: var(--glass-highlight);
 }
 
+/* The address pill is its own glass chip over the shared chrome pane. */
+body.window-glass #address {
+  background: var(--glass-address-tint);
+  border-color: var(--glass-edge);
+}
+
 @media (prefers-reduced-transparency: reduce) {
   body.window-glass #titleband,
-  body.window-glass #toolbar,
-  body.window-glass #nav-rail {
+  body.window-glass #toolbar {
     background: var(--panel);
   }
 
-  body.window-glass.section-home #titleband {
+  body.window-glass #titleband {
     background: var(--surface-frame);
-    box-shadow: none;
-  }
-
-  body.window-glass #toolbar {
-    border-bottom-color: var(--line);
-  }
-
-  body.window-glass #titleband::after {
-    background: var(--line);
-  }
-
-  body.window-glass #nav-rail {
-    border-right-color: var(--line);
   }
 
   body.window-glass .tab.active {
     background: var(--panel);
+  }
+
+  body.window-glass #address {
+    background: var(--surface-input);
+    border-color: var(--line);
   }
 }

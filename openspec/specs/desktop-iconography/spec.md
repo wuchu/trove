@@ -3,23 +3,29 @@
 ## Purpose
 
 Defines a consistent Ant Design icon language for the desktop UI, replacing emoji and Unicode glyph substitutes in navigation and action controls while preserving layout dimensions, theme-driven colors, accessibility, and non-icon emoji content.
+
 ## Requirements
+
 ### Requirement: Desktop navigation uses Ant Design icons
 
 The desktop UI SHALL render navigation affordances with `@ant-design/icons` components instead of emoji or Unicode glyph substitutes.
 
 #### Scenario: Navigation rail icons
 
-- **WHEN** the left navigation rail renders
-- **THEN** each destination SHALL show an Ant Design icon: `HomeOutlined` (首页), `PictureOutlined` (媒体库), `TagsOutlined` (标签), `ThunderboltOutlined` (任务), and `SettingOutlined` (设置)
-- **AND** the collapse/expand control SHALL use `MenuFoldOutlined` / `MenuUnfoldOutlined`
+- **WHEN** internal tabs render in the tab strip
+- **THEN** each route SHALL use a fixed Ant Design icon: `HomeOutlined` (`trove://start/`), `PictureOutlined` (`trove://library/`), `TagsOutlined` (`trove://tags/`), `ThunderboltOutlined` (`trove://automations/`), and `SettingOutlined` (`trove://settings/`)
 
 #### Scenario: Home tab strip icons
 
-- **WHEN** the Home tab strip renders
+- **WHEN** the tab strip renders
 - **THEN** the new-tab button SHALL use `PlusOutlined`
 - **AND** each closable tab SHALL use `CloseOutlined`
 - **AND** an agent-owned tab SHALL show a `RobotOutlined` marker
+
+#### Scenario: Start page shortcut icons
+
+- **WHEN** the start page renders its shortcut controls
+- **THEN** each shortcut SHALL use the same route icon shown in the tab strip
 
 ### Requirement: Desktop action buttons use Ant Design icons
 
@@ -105,4 +111,3 @@ The Home toolbar SHALL render back, forward, reload/stop, the tools trigger (更
 - **WHEN** back or forward is disabled
 - **THEN** the control SHALL show no border, no fill, and no hover highlight
 - **AND** its icon SHALL use the disabled foreground color
-

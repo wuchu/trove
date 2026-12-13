@@ -42,6 +42,14 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // Internal pages load under the trove:// origin in the desktop host; the
+    // client must not derive the HMR endpoint from that location.
+    hmr: {
+      protocol: 'ws',
+      host: '127.0.0.1',
+      port: 5173,
+      clientPort: 5173,
+    },
   },
   build: {
     outDir: path.resolve(rootDir, '..', 'desktop', 'renderer', 'ui'),

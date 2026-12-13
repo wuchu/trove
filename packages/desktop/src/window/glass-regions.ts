@@ -1,12 +1,6 @@
-import {
-  TITLEBAR_HEIGHT,
-  TOOLBAR_HEIGHT,
-  type ChatDock,
-  type SectionId,
-  type ViewLayout,
-} from './layout';
+import { TITLEBAR_HEIGHT, TOOLBAR_HEIGHT, type ChatDock, type ViewLayout } from './layout';
 
-type GlassRegionId = 'titlebar' | 'nav' | 'toolbar' | 'chat' | 'chat-floating';
+type GlassRegionId = 'chrome' | 'titlebar' | 'chat' | 'chat-floating';
 
 export interface GlassRegion {
   id: GlassRegionId;
@@ -18,7 +12,6 @@ export interface GlassRegion {
 }
 
 interface GlassRegionOptions {
-  section?: SectionId;
   chatDock?: ChatDock;
 }
 
@@ -26,10 +19,22 @@ interface GlassRegionOptions {
 export const FLOATING_CHAT_RADIUS = 16;
 
 /**
+ * Extra glass below the content top. The content view paints above the pane,
+ * so this tuck hides the pane's own specular bottom edge instead of letting it
+ * draw a line between the address row and the page.
+ */
+const CHROME_GLASS_TUCK = 2;
+
+/**
  * Regions are expressed in content-view coordinates (top-left origin), the same
  * space `computeLayout` uses, so the native side only has to flip them once.
- * The title band spans the full width; the rail and toolbar tile the space
- * below it without overlapping.
+ *
+ * The title band and the address row tile as one `chrome` pane wherever they
+ * share a width: Liquid Glass draws a specular edge on every pane, so abutting
+ * a title-band pane with a toolbar pane would paint a line between the tab
+ * strip and the address row. A docked chat column narrows the address row, so
+ * the chrome splits into an L instead: one pane for the left chrome column and
+ * one title-band strip above the chat column.
  */
 export function computeGlassRegions(
   layout: ViewLayout,
@@ -39,39 +44,32 @@ export function computeGlassRegions(
   const height = Math.max(0, Math.floor(layout.chrome.height));
   if (width === 0 || height === 0) return [];
 
-  const section = options.section ?? layout.section;
   const chatDock: ChatDock = options.chatDock ?? (layout.chatRect !== null ? 'docked' : 'off');
-  const navWidth = Math.max(0, Math.min(layout.navWidth, width));
-  const titleHeight = Math.max(0, Math.min(TITLEBAR_HEIGHT, height));
+  const chatRect = chatDock === 'docked' ? layout.chatRect : null;
+  const columnRight = chatRect ? Math.max(0, Math.min(width, Math.floor(chatRect.x))) : width;
+  const chromeHeight = Math.max(0, Math.min(TOOLBAR_HEIGHT + CHROME_GLASS_TUCK, height));
 
-  const regions: GlassRegion[] = [
-    { id: 'titlebar', x: 0, y: 0, width, height: titleHeight, cornerRadius: 0 },
-  ];
-
-  const belowBand = Math.max(0, height - TITLEBAR_HEIGHT);
-  if (navWidth > 0 && belowBand > 0) {
+  const regions: GlassRegion[] = [];
+  if (columnRight > 0) {
     regions.push({
-      id: 'nav',
+      id: 'chrome',
       x: 0,
-      y: TITLEBAR_HEIGHT,
-      width: navWidth,
-      height: belowBand,
+      y: 0,
+      width: columnRight,
+      height: chromeHeight,
       cornerRadius: 0,
     });
   }
 
-  const chatRect = chatDock === 'docked' ? layout.chatRect : null;
-  const toolbarRight = chatRect ? chatRect.x : width;
-  if (section === 'home' && height > TITLEBAR_HEIGHT) {
-    const toolbarWidth = Math.max(0, toolbarRight - navWidth);
-    const toolbarHeight = Math.min(TOOLBAR_HEIGHT - TITLEBAR_HEIGHT, height - TITLEBAR_HEIGHT);
-    if (toolbarWidth > 0 && toolbarHeight > 0) {
+  if (chatRect) {
+    const stripWidth = width - columnRight;
+    if (stripWidth > 0) {
       regions.push({
-        id: 'toolbar',
-        x: navWidth,
-        y: TITLEBAR_HEIGHT,
-        width: toolbarWidth,
-        height: toolbarHeight,
+        id: 'titlebar',
+        x: columnRight,
+        y: 0,
+        width: stripWidth,
+        height: Math.max(0, Math.min(TITLEBAR_HEIGHT, height)),
         cornerRadius: 0,
       });
     }

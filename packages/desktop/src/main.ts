@@ -36,7 +36,6 @@ import {
   computePermissionBubbleRect,
   OMNIBOX_MAX_ROWS,
   resolveChatDock,
-  type SectionId,
 } from './window/layout';
 import { computeGlassRegions } from './window/glass-regions';
 import {
@@ -44,6 +43,7 @@ import {
   glassTint,
   probeGlassSupport,
   resolveGlassState,
+  resolveGlassStyle,
   type GlassRegionController,
 } from './window/glass';
 import {
@@ -61,8 +61,6 @@ import {
   normalizeNavigationUrl,
   sanitizeCandidatePreviewInput,
   sanitizeCandidates,
-  sanitizeLibraryToolbarCommand,
-  sanitizeLibraryToolbarState,
   type AgentConfigResult,
   type AgentConfigSnapshot,
   type AgentProviderDraft,
@@ -84,7 +82,6 @@ import {
   type DiagnosticsReport,
   type GlassBackend,
   type GlassState,
-  type LibraryToolbarState,
   type OmniboxRect,
   type OmniboxResults,
   type OmniboxSuggestion,
@@ -94,8 +91,6 @@ import {
   type PermissionBubbleState,
   type PermissionQueueSnapshot,
   type PermissionRequestState,
-  type SectionActionResult,
-  type SectionState,
   type SessionInfo,
   type TabActionResult,
   type TabsState,
@@ -126,13 +121,23 @@ import {
   normalizeSearchEngine,
   searchTemplateFor,
 } from './browser/search-engines';
-import { NAV_SECTION_IDS, SECTION_DEFINITIONS, isSectionId } from './browser/app-routes';
+import {
+  INTERNAL_ROUTES,
+  INTERNAL_ROUTE_IDS,
+  START_ROUTE_URL,
+  canonicalTroveUrl,
+  internalRouteForUrl,
+  isTroveUrl,
+  type InternalRouteId,
+} from './browser/internal-routes';
 import {
   parseBrowserSession,
   serializeBrowserSession,
+  type BrowserSessionEntry,
   type BrowserSessionState,
 } from './browser/session-store';
 import { registerMediaProtocol, resolveMediaPath } from './media-protocol';
+import { registerTroveProtocol } from './trove-protocol';
 import { setupAutoUpdates, stopAutoUpdates } from './updates';
 import {
   agentPartitionFor,
@@ -489,6 +494,16 @@ protocol.registerSchemesAsPrivileged([
       corsEnabled: true,
     },
   },
+  {
+    scheme: 'trove',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
 ]);
 
 // Chromium's own UI language follows the host. Interface copy is resolved from
@@ -529,6 +544,7 @@ let omniboxSelectedIndex = -1;
 let lastOmniboxQuery = '';
 let historyStore: HistoryStore | null = null;
 let lastPageTabId: string | null = null;
+let lastWebTabId: string | null = null;
 let agentRunTargetTabId: string | null = null;
 let ipcRegistered = false;
 let captureManager: CaptureManager | null = null;
@@ -543,7 +559,7 @@ function captureTabIdFrom(raw: unknown): string | null {
 
 function captureTargetForTab(tabId: string): CaptureTarget | null {
   const tab = tabById(tabId);
-  if (!tab) return null;
+  if (!tab || tab.kind !== 'page') return null;
   return createLocalCaptureTarget(tab.view.webContents, 'page');
 }
 
@@ -606,8 +622,6 @@ let providerCheckTimer: NodeJS.Timeout | null = null;
 let providerChecking = false;
 let agentUsingFallback = false;
 let dockIndicator: AgentDockIndicator | null = null;
-let activeSection: SectionId = 'home';
-let navCollapsed = true;
 let appPreferences: AppPreferences = {
   launchAtLogin: false,
   chatOpen: true,
@@ -615,8 +629,6 @@ let appPreferences: AppPreferences = {
   chatSelection: null,
   chatPermissionMode: 'auto',
   captureOpen: false,
-  activeSection: 'home',
-  navCollapsed: true,
   searchEngine: DEFAULT_SEARCH_ENGINE,
   themeMode: 'system',
   language: null,
@@ -631,6 +643,9 @@ let tray: Tray | null = null;
 
 interface TabRuntime {
   id: string;
+  kind: 'page' | 'internal';
+  /** Route id for known internal pages; null for page tabs and unknown trove hosts. */
+  route: InternalRouteId | null;
   owner: 'user' | 'agent';
   partition: string;
   view: WebContentsView;
@@ -645,23 +660,6 @@ interface TabRuntime {
   secure: boolean;
   pendingUrl: string | null;
 }
-
-interface SectionViewRuntime {
-  id: SectionId;
-  view: WebContentsView;
-  loaded: boolean;
-}
-
-const sectionRuntime = new Map<SectionId, SectionViewRuntime>();
-
-let libraryToolbarState: LibraryToolbarState = {
-  ready: false,
-  view: 'active',
-  total: 0,
-  trashCount: 0,
-  trashSize: 0,
-  vfsConnected: false,
-};
 
 const tabModel = new BrowserTabModel();
 const tabRuntime = new Map<string, TabRuntime>();
@@ -700,6 +698,14 @@ function isActiveTab(tab: TabRuntime): boolean {
   return tabModel.activeId === tab.id;
 }
 
+function activeTabIsPage(): boolean {
+  return activeTab()?.kind === 'page';
+}
+
+function activeTabIsInternal(): boolean {
+  return activeTab()?.kind === 'internal';
+}
+
 function pageTabs(): TabRuntime[] {
   return tabModel
     .list()
@@ -707,23 +713,31 @@ function pageTabs(): TabRuntime[] {
     .filter((tab): tab is TabRuntime => Boolean(tab));
 }
 
+function webTabs(): TabRuntime[] {
+  return pageTabs().filter((tab) => tab.kind === 'page');
+}
+
 function activePageTab(): TabRuntime | null {
   const current = activeTab();
-  if (current) return current;
-  const last = lastPageTabId ? tabById(lastPageTabId) : null;
-  if (last) return last;
-  const first = tabModel.firstPageId();
-  return first ? tabById(first) : null;
+  if (current?.kind === 'page') return current;
+  const last = lastWebTabId ? tabById(lastWebTabId) : null;
+  if (last?.kind === 'page') return last;
+  return webTabs()[0] ?? null;
 }
 
 function resolveToolTab(tabId?: string | null): TabRuntime | null {
-  if (tabId) return tabById(tabId);
+  if (tabId) {
+    const tab = tabById(tabId);
+    return tab?.kind === 'page' ? tab : null;
+  }
   return activePageTab();
 }
 
 function tabToolInfo(tab: TabRuntime): TabToolInfo {
   return {
     id: tab.id,
+    kind: tab.kind,
+    route: tab.route,
     title:
       tab.view.webContents.getTitle() ||
       (tab.lastUrl ? nt('native.tab.newTab') : nt('native.tab.blank')),
@@ -756,6 +770,7 @@ function isSecurePageUrl(url: string): boolean {
 }
 
 function isBlankTab(tab: TabRuntime): boolean {
+  if (tab.kind === 'internal') return tab.route === 'start';
   return !tab.loadingErrorPage && displayUrl(tab.view.webContents) === 'about:blank';
 }
 
@@ -769,6 +784,26 @@ function publishState(patch: Partial<NavigationState>): void {
   publishTabs();
 }
 
+function internalUrlForTab(tab: TabRuntime): string {
+  try {
+    const raw = displayUrl(tab.view.webContents);
+    return (canonicalTroveUrl(raw) ?? raw) || tab.lastUrl;
+  } catch {
+    return tab.lastUrl;
+  }
+}
+
+function internalTitleFor(tab: TabRuntime): string {
+  const url = internalUrlForTab(tab);
+  const route = tab.route ?? internalRouteForUrl(url)?.id ?? null;
+  if (route) return nt(INTERNAL_ROUTES[route].titleKey);
+  try {
+    return new URL(url).hostname || nt('nav.start');
+  } catch {
+    return nt('nav.start');
+  }
+}
+
 function tabState(): TabsState {
   const activeId = tabModel.activeId;
   const tabs: BrowserTabState[] = [];
@@ -776,10 +811,19 @@ function tabState(): TabsState {
     const runtime = tabById(record.id);
     if (!runtime) continue;
     const contents = runtime.view.webContents;
-    const url = runtime.loadingErrorPage ? runtime.lastFailedUrl : displayUrl(contents);
+    const internal = runtime.kind === 'internal';
+    const url = internal
+      ? internalUrlForTab(runtime)
+      : runtime.loadingErrorPage
+        ? runtime.lastFailedUrl
+        : displayUrl(contents);
     tabs.push({
       id: record.id,
-      title: resolveTabTitle(contents.getTitle(), url, nt('native.tab.newTab')),
+      kind: runtime.kind,
+      route: internal ? (runtime.route ?? internalRouteForUrl(url)?.id ?? null) : null,
+      title: internal
+        ? internalTitleFor(runtime)
+        : resolveTabTitle(contents.getTitle(), url, nt('native.tab.newTab')),
       url,
       loading: contents.isLoading(),
       canGoBack: contents.navigationHistory.canGoBack(),
@@ -788,29 +832,15 @@ function tabState(): TabsState {
       active: record.id === activeId,
       closable: tabClosable(runtime),
       owner: runtime.owner,
-      capturing: captureManager?.isCapturing(record.id) ?? false,
-      faviconUrl: runtime.faviconUrl,
+      capturing: internal ? false : (captureManager?.isCapturing(record.id) ?? false),
+      faviconUrl: internal ? null : runtime.faviconUrl,
       audible: runtime.audible,
       muted: runtime.muted,
-      secure: isSecurePageUrl(url),
-      pendingUrl: runtime.pendingUrl,
+      secure: internal ? true : isSecurePageUrl(url),
+      pendingUrl: internal ? null : runtime.pendingUrl,
     });
   }
   return { tabs, activeTabId: activeId };
-}
-
-function sectionState(): SectionState {
-  return {
-    activeSection,
-    navCollapsed,
-    sections: NAV_SECTION_IDS.map((id) => ({ id, title: nt(SECTION_DEFINITIONS[id].titleKey) })),
-  };
-}
-
-function publishSection(): SectionState {
-  const next = sectionState();
-  chromeView?.webContents.send(EVENTS.section, next);
-  return next;
 }
 
 function publishTabs(): TabsState {
@@ -846,13 +876,22 @@ function pageUrlForSession(tab: TabRuntime): string | null {
   }
 }
 
+function tabSessionEntry(tab: TabRuntime): BrowserSessionEntry | null {
+  if (tab.owner !== 'user') return null;
+  if (tab.kind === 'internal') {
+    const url = internalUrlForTab(tab);
+    return isTroveUrl(url) ? { kind: 'internal', url } : null;
+  }
+  const url = pageUrlForSession(tab);
+  return url ? { kind: 'page', url } : null;
+}
+
 function saveBrowserSessionNow(): void {
   if (!sessionReady) return;
   try {
     const entries = pageTabs()
-      .filter((tab) => tab.owner === 'user')
-      .map((tab) => ({ id: tab.id, url: pageUrlForSession(tab) }))
-      .filter((entry): entry is { id: string; url: string } => Boolean(entry.url));
+      .map((tab) => ({ id: tab.id, entry: tabSessionEntry(tab) }))
+      .filter((item): item is { id: string; entry: BrowserSessionEntry } => Boolean(item.entry));
     const active = activeTab();
     const activePageId = active?.owner === 'user' ? active.id : lastPageTabId;
     const activeIndex = Math.max(
@@ -860,10 +899,10 @@ function saveBrowserSessionNow(): void {
       entries.findIndex((entry) => entry.id === activePageId)
     );
     const session = serializeBrowserSession(
-      entries.map((entry) => entry.url),
+      entries.map((entry) => entry.entry),
       activeIndex
     );
-    if (session.pages.length === 0) return;
+    if (session.entries.length === 0) return;
     const target = browserSessionPath();
     const temporary = `${target}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(session), 'utf8');
@@ -926,7 +965,8 @@ function broadcastToUi(channel: string, payload: unknown): void {
   if (captureView && !captureView.webContents.isDestroyed()) {
     captureView.webContents.send(channel, payload);
   }
-  for (const runtime of sectionRuntime.values()) {
+  for (const runtime of tabRuntime.values()) {
+    if (runtime.kind !== 'internal') continue;
     if (!runtime.view.webContents.isDestroyed()) {
       runtime.view.webContents.send(channel, payload);
     }
@@ -1399,8 +1439,6 @@ function loadAppPreferences(): AppPreferences {
         ? raw.chatPermissionMode
         : 'auto',
       captureOpen: raw.captureOpen === true,
-      activeSection: isSectionId(raw.activeSection) ? raw.activeSection : 'home',
-      navCollapsed: raw.navCollapsed !== false,
       searchEngine: normalizeSearchEngine(raw.searchEngine),
       themeMode: normalizeThemeMode(raw.themeMode),
       language: raw.language === 'en' || raw.language === 'zh-CN' ? raw.language : null,
@@ -1423,8 +1461,6 @@ function loadAppPreferences(): AppPreferences {
       chatSelection: null,
       chatPermissionMode: 'auto',
       captureOpen: false,
-      activeSection: 'home',
-      navCollapsed: true,
       searchEngine: DEFAULT_SEARCH_ENGINE,
       themeMode: 'system',
       language: null,
@@ -1485,6 +1521,7 @@ function glassState(): GlassState {
     reduceTransparency: glassSupport.reduceTransparency,
     fullscreen: win?.isFullScreen() ?? false,
     liquidSupported: glassSupport.liquid,
+    liquidStyle: resolveGlassStyle(),
   });
 }
 
@@ -1563,10 +1600,9 @@ function chatDockRect(): ReturnType<typeof computeLayout>['chatRect'] {
   return computeLayout(
     { width, height },
     {
-      section: activeSection,
-      navCollapsed,
       chatDock: resolveChatPresentation(),
       captureOpen: panelState.captureOpen,
+      internalTab: activeTabIsInternal(),
     }
   ).chatRect;
 }
@@ -1949,7 +1985,7 @@ function hidePermissionBubble(): void {
 
 function updatePermissionBubble(): void {
   const decision = resolvePermissionBubbleView({
-    isHome: activeSection === 'home',
+    isHome: activeTabIsPage(),
     activeTabId: activeTab()?.id ?? null,
     requests: aggregatePermissionRequests(),
     dismissedRequestId: permissionBubbleDismissedId,
@@ -2123,10 +2159,9 @@ function ensureCaptureView(): WebContentsView | null {
 function layoutCapturePanel(size: { width: number; height: number }): void {
   if (!win) return;
   const rect = computeCapturePanel(size, {
-    section: activeSection,
-    navCollapsed,
     chatDock: resolveChatPresentation(),
     captureOpen: panelState.captureOpen,
+    internalTab: activeTabIsInternal(),
   });
   if (!rect) {
     if (captureView && captureViewAttached) {
@@ -2160,22 +2195,36 @@ function openHistoryStore(): HistoryStore | null {
   }
 }
 
+function historyUrlFor(tab: TabRuntime, url: string): string | null {
+  if (tab.owner !== 'user' || tab.loadingErrorPage) return null;
+  if (isUiDevUrl(url)) return null;
+  if (isTroveUrl(url)) {
+    const canonical = canonicalTroveUrl(url);
+    return canonical && canonical !== START_ROUTE_URL ? canonical : null;
+  }
+  return isHttpUrl(url) ? url : null;
+}
+
 function recordHistoryVisit(tab: TabRuntime, url: string): void {
-  if (!historyStore || tab.owner !== 'user' || tab.loadingErrorPage) return;
-  if (!isHttpUrl(url) || isUiDevUrl(url)) return;
+  if (!historyStore) return;
+  const storeUrl = historyUrlFor(tab, url);
+  if (!storeUrl) return;
   try {
-    const title = tab.view.webContents.getTitle() || '';
-    historyStore.recordVisit(url, title);
+    const title = isTroveUrl(storeUrl)
+      ? internalTitleFor(tab)
+      : tab.view.webContents.getTitle() || '';
+    historyStore.recordVisit(storeUrl, title);
   } catch (error) {
     console.warn('[omnibox] failed to record visit:', redactText(String(error)));
   }
 }
 
 function recordHistoryTitle(tab: TabRuntime, url: string, title: string): void {
-  if (!historyStore || tab.owner !== 'user' || tab.loadingErrorPage) return;
-  if (!isHttpUrl(url) || isUiDevUrl(url)) return;
+  if (!historyStore) return;
+  const storeUrl = historyUrlFor(tab, url);
+  if (!storeUrl) return;
   try {
-    historyStore.recordTitle(url, title);
+    historyStore.recordTitle(storeUrl, isTroveUrl(storeUrl) ? internalTitleFor(tab) : title);
   } catch (error) {
     console.warn('[omnibox] failed to record title:', redactText(String(error)));
   }
@@ -2262,7 +2311,7 @@ function prepareOmniboxOverlay(): void {
 }
 
 function showOmniboxOverlay(): void {
-  if (!win || activeSection !== 'home' || !omniboxRect || omniboxSuggestions.length === 0) {
+  if (!win || !omniboxRect || omniboxSuggestions.length === 0) {
     hideOmniboxOverlay();
     return;
   }
@@ -2322,11 +2371,27 @@ function buildOmniboxResults(query: string): OmniboxResults {
     .filter((tab) => tab.owner === 'user')
     .map((tab) => ({
       id: tab.id,
-      title: tab.view.webContents.getTitle() || '',
-      url: tab.loadingErrorPage ? tab.lastFailedUrl : displayUrl(tab.view.webContents),
+      title:
+        tab.kind === 'internal' ? internalTitleFor(tab) : tab.view.webContents.getTitle() || '',
+      url:
+        tab.kind === 'internal'
+          ? internalUrlForTab(tab)
+          : tab.loadingErrorPage
+            ? tab.lastFailedUrl
+            : displayUrl(tab.view.webContents),
       active: isActiveTab(tab),
     }))
-    .filter((tab) => isHttpUrl(tab.url) && !isUiDevUrl(tab.url));
+    .filter(
+      (tab) =>
+        !isUiDevUrl(tab.url) &&
+        (isHttpUrl(tab.url) ||
+          (isTroveUrl(tab.url) && canonicalTroveUrl(tab.url) !== START_ROUTE_URL))
+    );
+  const internalRoutes = INTERNAL_ROUTE_IDS.map((id) => ({
+    id,
+    title: nt(INTERNAL_ROUTES[id].titleKey),
+    url: troveUrlForRoute(id),
+  }));
 
   return rankOmniboxSuggestions({
     query: trimmed,
@@ -2334,6 +2399,7 @@ function buildOmniboxResults(query: string): OmniboxResults {
     engine: appPreferences.searchEngine,
     history,
     tabs,
+    internalRoutes,
   });
 }
 
@@ -2354,36 +2420,21 @@ function layout(): void {
   const [width, height] = win.getContentSize();
   const size = { width, height };
   const chatDock = resolveChatPresentation();
-  const homeLayout = computeLayout(size, {
-    section: 'home',
-    navCollapsed,
+  const viewLayout = computeLayout(size, {
     chatDock,
     captureOpen: panelState.captureOpen,
+    internalTab: activeTabIsInternal(),
   });
-  chromeView.setBounds(homeLayout.chrome);
+  chromeView.setBounds(viewLayout.chrome);
   for (const runtime of tabRuntime.values()) {
-    runtime.view.setBounds(homeLayout.content);
+    runtime.view.setBounds(viewLayout.content);
   }
-  const activeLayout =
-    activeSection === 'home'
-      ? homeLayout
-      : computeLayout(size, {
-          section: activeSection,
-          navCollapsed,
-          chatDock,
-          captureOpen: panelState.captureOpen,
-        });
-  backdropView?.setBounds(activeLayout.backdrop);
-  if (activeSection !== 'home') {
-    sectionRuntime.get(activeSection)?.view.setBounds(activeLayout.content);
-  }
+  backdropView?.setBounds(viewLayout.backdrop);
   layoutCapturePanel(size);
-  if (homeLayout.chatRect) chatSidecar?.updateDockRect(homeLayout.chatRect);
+  if (viewLayout.chatRect) chatSidecar?.updateDockRect(viewLayout.chatRect);
   const glass = glassState();
   mainGlass?.sync(
-    glass.active && glass.backend === 'liquid'
-      ? computeGlassRegions(homeLayout, { section: activeSection, chatDock })
-      : []
+    glass.active && glass.backend === 'liquid' ? computeGlassRegions(viewLayout, { chatDock }) : []
   );
   if (omniboxViewAttached) {
     positionOmniboxOverlay();
@@ -2431,8 +2482,7 @@ function lowerChromeBelowContent(): void {
 }
 
 function contentViewForActiveDestination(): WebContentsView | null {
-  if (activeSection === 'home') return activeTab()?.view ?? null;
-  return sectionRuntime.get(activeSection)?.view ?? null;
+  return activeTab()?.view ?? null;
 }
 
 function attachActiveContent(focus = true): void {
@@ -2445,9 +2495,6 @@ function attachActiveContent(focus = true): void {
   for (const runtime of tabRuntime.values()) {
     if (runtime.view !== target && isViewAttached(runtime.view)) runtime.view.setVisible(false);
   }
-  for (const runtime of sectionRuntime.values()) {
-    if (runtime.view !== target && isViewAttached(runtime.view)) runtime.view.setVisible(false);
-  }
   target?.setVisible(true);
   layout();
   if (focus) target?.webContents.focus();
@@ -2457,12 +2504,9 @@ function activateTab(id: string, focus = true): boolean {
   const tab = tabById(id);
   if (!tab || !tabModel.activate(id)) return false;
   hideOmniboxOverlay();
-  if (tab.owner === 'user') lastPageTabId = id;
-  if (activeSection !== 'home') {
-    activeSection = 'home';
-    appPreferences = { ...appPreferences, activeSection };
-    persistAppPreferences();
-    publishSection();
+  if (tab.owner === 'user') {
+    lastPageTabId = id;
+    if (tab.kind === 'page') lastWebTabId = id;
   }
   attachActiveContent(focus);
   publishActiveTabState(tab);
@@ -2507,15 +2551,17 @@ async function showError(tab: TabRuntime, url: string, error: string): Promise<v
   }
 }
 
-async function navigateTab(tab: TabRuntime, raw: string): Promise<IpcResult> {
-  const url = normalizeNavigationUrl(raw);
-  if (!url) return { ok: false, error: 'invalid-url' };
-
+async function loadTabUrl(tab: TabRuntime, url: string): Promise<IpcResult> {
   tab.loadingErrorPage = false;
   tab.error = null;
   tab.lastUrl = url;
   if (isActiveTab(tab)) {
-    publishState({ view: 'page', url, loading: true, error: null });
+    publishState({
+      view: 'page',
+      url: tab.kind === 'internal' ? url : displayUrl(tab.view.webContents) || url,
+      loading: true,
+      error: null,
+    });
   } else {
     publishTabs();
   }
@@ -2544,6 +2590,90 @@ async function navigateTab(tab: TabRuntime, raw: string): Promise<IpcResult> {
   }
 }
 
+/**
+ * Cross the page/internal trust boundary by replacing the tab's view in place.
+ * The tab keeps its id, position, and owner; navigation history starts over.
+ */
+async function switchTabKind(
+  tab: TabRuntime,
+  kind: TabRuntime['kind'],
+  route: InternalRouteId | null
+): Promise<void> {
+  if (tab.kind === kind) {
+    tab.route = route;
+    return;
+  }
+  await captureManager?.dispose(tab.id);
+  resolveTabPermissions(tab.id, tab.partition);
+
+  const wasActive = isActiveTab(tab);
+  const previous = tab.view;
+  try {
+    win?.contentView.removeChildView(previous);
+  } catch {
+    // View was not attached.
+  }
+
+  const view = new WebContentsView({
+    webPreferences:
+      kind === 'internal' ? internalTabWebPreferences() : contentWebPreferences(tab.partition),
+  });
+  view.setBackgroundColor('#00000000');
+  tab.view = view;
+  tab.kind = kind;
+  tab.route = route;
+  tab.error = null;
+  tab.loadingErrorPage = false;
+  tab.lastFailedUrl = '';
+  tab.lastUrl = '';
+  tab.faviconUrl = null;
+  tab.audible = false;
+  tab.pendingUrl = null;
+  tab.recovering = false;
+  tab.secure = kind === 'internal';
+  if (kind === 'internal') configureInternalTab(tab);
+  else configureContentView(tab);
+  view.webContents.setAudioMuted(tab.muted);
+
+  if (wasActive) attachActiveContent(false);
+  try {
+    previous.webContents.close();
+  } catch {
+    // Already destroyed.
+  }
+  publishTabs();
+}
+
+async function navigateTab(tab: TabRuntime, raw: string): Promise<IpcResult> {
+  const url = normalizeNavigationUrl(raw);
+  if (!url) return { ok: false, error: 'invalid-url' };
+  if (tab.kind !== 'page') await switchTabKind(tab, 'page', null);
+  return loadTabUrl(tab, url);
+}
+
+async function navigateInternalTab(tab: TabRuntime, raw: string): Promise<IpcResult> {
+  const url = canonicalTroveUrl(raw);
+  if (!url) return { ok: false, error: 'blocked-scheme' };
+  const route = internalRouteForUrl(url)?.id ?? null;
+  if (tab.kind !== 'internal') await switchTabKind(tab, 'internal', route);
+  else tab.route = route;
+  return loadTabUrl(tab, url);
+}
+
+async function createInternalTab(
+  rawUrl: string,
+  afterId?: string | null
+): Promise<TabActionResult> {
+  const url = canonicalTroveUrl(rawUrl);
+  if (!url) return { ok: false, error: 'invalid-url' };
+  const route = internalRouteForUrl(url)?.id ?? null;
+  const tab = createInternalTabRuntime(route, afterId);
+  activateTab(tab.id, true);
+  await loadTabUrl(tab, url).catch(() => undefined);
+  publishTabs();
+  return { ok: true, state: tabState(), info: getSessionInfo() };
+}
+
 interface NavigateOptions {
   newTab?: boolean;
   typed?: boolean;
@@ -2568,19 +2698,31 @@ async function executeOmniboxTarget(
 
   if (target.kind === 'start') {
     const tab = activeTab();
-    if (target.disposition === 'newTab' || activeSection !== 'home' || !tab) {
-      const created = await createPageTab(null, 'user');
+    if (target.disposition === 'newTab' || !tab) {
+      const created = await createInternalTab(START_ROUTE_URL, tab?.id ?? null);
       return created.ok ? { ok: true } : { ok: false, error: created.error };
     }
-    tab.loadingErrorPage = false;
-    tab.error = null;
-    try {
-      await loadUiPage(tab.view.webContents, START_PAGE);
-      tab.view.webContents.focus();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: String(error) };
+    const result = await navigateInternalTab(tab, START_ROUTE_URL);
+    if (result.ok) tab.view.webContents.focus();
+    return result;
+  }
+
+  if (target.kind === 'url' && isTroveUrl(target.url)) {
+    if (options.typed !== false && target.url !== START_ROUTE_URL) {
+      try {
+        historyStore?.recordTyped(target.url);
+      } catch (error) {
+        console.warn('[omnibox] failed to record typed route:', redactText(String(error)));
+      }
     }
+    const tab = activeTab();
+    if (target.disposition === 'newTab' || !tab) {
+      const created = await createInternalTab(target.url, tab?.id ?? null);
+      return created.ok ? { ok: true } : { ok: false, error: created.error };
+    }
+    const result = await navigateInternalTab(tab, target.url);
+    if (result.ok) tab.view.webContents.focus();
+    return result;
   }
 
   if (target.kind === 'url' && options.typed !== false) {
@@ -2592,8 +2734,8 @@ async function executeOmniboxTarget(
   }
 
   const tab = activeTab();
-  if (target.disposition === 'newTab' || activeSection !== 'home' || !tab) {
-    const created = await createPageTab(target.url, 'user');
+  if (target.disposition === 'newTab' || !tab) {
+    const created = await createPageTab(target.url, 'user', tab?.id ?? null);
     return created.ok ? { ok: true } : { ok: false, error: created.error };
   }
   const result = await navigateTab(tab, target.url);
@@ -2602,6 +2744,26 @@ async function executeOmniboxTarget(
 }
 
 async function navigate(raw: string, options: NavigateOptions = {}): Promise<IpcResult> {
+  const trimmed = String(raw ?? '').trim();
+  if (isTroveUrl(trimmed)) {
+    const url = canonicalTroveUrl(trimmed);
+    if (!url) return { ok: false, error: 'invalid-url' };
+    if (options.typed !== false && url !== START_ROUTE_URL) {
+      try {
+        historyStore?.recordTyped(url);
+      } catch (error) {
+        console.warn('[omnibox] failed to record typed route:', redactText(String(error)));
+      }
+    }
+    const tab = activeTab();
+    if (options.newTab || !tab) {
+      const created = await createInternalTab(url, tab?.id ?? null);
+      return created.ok ? { ok: true } : { ok: false, error: created.error };
+    }
+    const result = await navigateInternalTab(tab, url);
+    if (result.ok) tab.view.webContents.focus();
+    return result;
+  }
   const target = resolveOmniboxInput(raw, {
     searchEngine: appPreferences.searchEngine,
     searchTemplate: searchEngineTemplate(),
@@ -2721,7 +2883,7 @@ function installMenu(): void {
       jumpToLastTab: () => jumpToTabPosition(0),
       nextTab: () => cycleTab(1),
       previousTab: () => cycleTab(-1),
-      selectSection: (section) => void activateSection(section, true),
+      openInternalRoute: (route) => openInternalRoute(route),
     },
     nt
   );
@@ -2929,6 +3091,10 @@ function wireContentEvents(tab: TabRuntime): void {
   contents.on('did-navigate', (_event, url) => {
     tab.lastUrl = url;
     tab.pendingUrl = null;
+    if (tab.kind === 'internal') {
+      const route = internalRouteForUrl(url)?.id ?? null;
+      if (route !== tab.route) tab.route = route;
+    }
     if (tab.loadingErrorPage) {
       publishTabs();
       return;
@@ -3032,7 +3198,16 @@ function wireContentEvents(tab: TabRuntime): void {
 }
 
 function configureContentView(tab: TabRuntime): void {
-  hardenContentView(tab.view, (url) => void navigateTab(tab, url));
+  hardenContentView(
+    tab.view,
+    (url) => void navigateTab(tab, url),
+    (url) => void createInternalTab(url, tab.id)
+  );
+  tab.view.webContents.on('will-navigate', (event, url) => {
+    if (!isTroveUrl(url)) return;
+    event.preventDefault();
+    void createInternalTab(url, tab.id);
+  });
   wireContentEvents(tab);
   wireShortcuts(tab.view);
   // Muting belongs to the WebContents, so a replacement view (renderer recovery)
@@ -3072,17 +3247,20 @@ async function recoverTab(tab: TabRuntime, reason: string): Promise<void> {
   }
 
   const next = new WebContentsView({
-    webPreferences: contentWebPreferences(tab.partition),
+    webPreferences:
+      tab.kind === 'internal' ? internalTabWebPreferences() : contentWebPreferences(tab.partition),
   });
   next.setBackgroundColor('#00000000');
   tab.view = next;
   tab.error = `renderer-crashed: ${reason}`;
   tab.loadingErrorPage = false;
-  configureContentView(tab);
+  if (tab.kind === 'internal') configureInternalTab(tab);
+  else configureContentView(tab);
 
   if (wasActive) {
     attachActiveContent(true);
-    const fallbackTarget = target || uiPageUrl(START_PAGE);
+    const fallbackTarget =
+      target || (tab.kind === 'internal' ? START_ROUTE_URL : uiPageUrl(START_PAGE));
     tab.lastUrl = fallbackTarget;
     publishState({
       view: 'page',
@@ -3094,7 +3272,8 @@ async function recoverTab(tab: TabRuntime, reason: string): Promise<void> {
   } else {
     layout();
     publishTabs();
-    const fallbackTarget = target || uiPageUrl(START_PAGE);
+    const fallbackTarget =
+      target || (tab.kind === 'internal' ? START_ROUTE_URL : uiPageUrl(START_PAGE));
     tab.lastUrl = fallbackTarget;
     if (fallbackTarget) void next.webContents.loadURL(fallbackTarget).catch(() => undefined);
   }
@@ -3186,6 +3365,19 @@ function ensureAgentRunTab(): TabRuntime | null {
   return tab;
 }
 
+const INTERNAL_PARTITION = 'persist:ui';
+
+function internalTabWebPreferences() {
+  return {
+    partition: INTERNAL_PARTITION,
+    preload: path.join(__dirname, 'preload.js'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: false,
+    webviewTag: false,
+  };
+}
+
 function createTabRuntime(
   partition: string,
   closable: boolean,
@@ -3200,6 +3392,8 @@ function createTabRuntime(
   tabModel.add({ id, closable }, afterId ?? null);
   const runtime: TabRuntime = {
     id,
+    kind: 'page',
+    route: null,
     owner,
     partition,
     view,
@@ -3219,81 +3413,55 @@ function createTabRuntime(
   return runtime;
 }
 
-function sectionUrl(section: SectionId): string {
-  return uiPageUrl(SECTION_DEFINITIONS[section].localFile ?? 'library.html');
-}
-
-function configureSectionView(runtime: SectionViewRuntime): void {
-  const contents = runtime.view.webContents;
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  contents.on('will-navigate', (event, url) => {
-    if (url.startsWith(`file://${UI_DIR}`)) return;
-    const dev = uiDevServerUrl();
-    if (dev && url.startsWith(dev)) return;
-    event.preventDefault();
-  });
-  contents.on('did-finish-load', () => {
-    runtime.loaded = true;
-  });
-  wireShortcuts(runtime.view);
-}
-
-function ensureSectionView(section: SectionId): SectionViewRuntime | null {
-  const existing = sectionRuntime.get(section);
-  if (existing && !existing.view.webContents.isDestroyed()) return existing;
-
-  const definition = SECTION_DEFINITIONS[section];
-  if (!definition.preload) return null;
-
-  const view = new WebContentsView({
-    webPreferences: {
-      partition: 'persist:ui',
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: definition.contextIsolation,
-      nodeIntegration: false,
-      sandbox: false,
-      webviewTag: false,
-    },
-  });
+function createInternalTabRuntime(
+  route: InternalRouteId | null,
+  afterId?: string | null
+): TabRuntime {
+  const id = `tab-${createIsolatedId()}`;
+  const view = new WebContentsView({ webPreferences: internalTabWebPreferences() });
   view.setBackgroundColor('#00000000');
-  const runtime: SectionViewRuntime = { id: section, view, loaded: false };
-  sectionRuntime.set(section, runtime);
-  if (section === 'library') {
-    libraryToolbarState = { ...libraryToolbarState, ready: false };
-    chromeView?.webContents.send(EVENTS.libraryToolbar, libraryToolbarState);
-  }
-  configureSectionView(runtime);
-  const targetUrl = sectionUrl(section);
-  void view.webContents.loadURL(targetUrl).catch((error) => {
-    if (uiDevServerUrl()) void loadDevErrorPage(view.webContents, targetUrl, error);
-  });
+  tabModel.add({ id, closable: true }, afterId ?? null);
+  const runtime: TabRuntime = {
+    id,
+    kind: 'internal',
+    route,
+    owner: 'user',
+    partition: INTERNAL_PARTITION,
+    view,
+    error: null,
+    loadingErrorPage: false,
+    lastFailedUrl: '',
+    lastUrl: route ? `${troveUrlForRoute(route)}` : '',
+    recovering: false,
+    faviconUrl: null,
+    audible: false,
+    muted: false,
+    secure: true,
+    pendingUrl: null,
+  };
+  tabRuntime.set(id, runtime);
+  configureInternalTab(runtime);
   return runtime;
 }
 
-function activateSection(section: SectionId, focus = true): SectionActionResult {
-  if (!isSectionId(section)) return { ok: false, error: 'invalid-section' };
-  hideOmniboxOverlay();
-  if (section !== 'home') ensureSectionView(section);
-
-  activeSection = section;
-  appPreferences = { ...appPreferences, activeSection: section };
-  persistAppPreferences();
-  attachActiveContent(focus);
-  if (section === 'home') {
-    const tab = activeTab();
-    if (tab) publishActiveTabState(tab);
-  }
-  const next = publishSection();
-  return { ok: true, section: next };
+function troveUrlForRoute(route: InternalRouteId): string {
+  return `trove://${INTERNAL_ROUTES[route].host}/`;
 }
 
-function setNavCollapsed(collapsed: boolean): SectionActionResult {
-  navCollapsed = collapsed;
-  appPreferences = { ...appPreferences, navCollapsed: collapsed };
-  persistAppPreferences();
-  layout();
-  const next = publishSection();
-  return { ok: true, section: next };
+function configureInternalTab(tab: TabRuntime): void {
+  const contents = tab.view.webContents;
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isTroveUrl(url)) void createInternalTab(url, tab.id);
+    else if (isHttpUrl(url)) void createPageTab(url, 'user', tab.id);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (event, url) => {
+    if (isTroveUrl(url)) return;
+    event.preventDefault();
+    if (isHttpUrl(url)) void createPageTab(url, 'user', tab.id);
+  });
+  wireContentEvents(tab);
+  wireShortcuts(tab.view);
 }
 
 async function createPageTab(
@@ -3353,11 +3521,11 @@ async function closeTab(
   resolveTabPermissions(tabId, tab.partition);
 
   if (tabModel.pageCount() === 1) {
-    const replacement = await createPageTab(null, 'user');
+    const replacement = await createInternalTab(START_ROUTE_URL);
     if (!replacement.ok) return { ok: false, error: replacement.error };
   }
 
-  reopenStack.push(tab.owner === 'user' ? pageUrlForSession(tab) : null);
+  reopenStack.push(tab.owner === 'user' ? tabSessionEntry(tab) : null);
 
   try {
     win?.contentView.removeChildView(tab.view);
@@ -3373,6 +3541,7 @@ async function closeTab(
   tabRuntime.delete(tabId);
   const removal = tabModel.remove(tabId);
   if (lastPageTabId === tabId) lastPageTabId = tabModel.firstPageId();
+  if (lastWebTabId === tabId) lastWebTabId = webTabs()[0]?.id ?? null;
 
   if (wasActive && removal?.activeId) {
     attachActiveContent(true);
@@ -3389,14 +3558,18 @@ async function closeTab(
 async function duplicateTab(tabId: string): Promise<TabActionResult> {
   const source = tabById(tabId);
   if (!source) return { ok: false, error: 'tab-not-found' };
+  if (source.kind === 'internal') {
+    return createInternalTab(internalUrlForTab(source), source.id);
+  }
   return createPageTab(pageUrlForSession(source), 'user', source.id);
 }
 
 async function reopenClosedTab(): Promise<TabActionResult> {
-  const url = reopenStack.pop();
-  if (!url) return { ok: false, error: 'nothing-to-reopen' };
-  const result = await createPageTab(url);
-  if (!result.ok) reopenStack.push(url);
+  const entry = reopenStack.pop();
+  if (!entry) return { ok: false, error: 'nothing-to-reopen' };
+  const result =
+    entry.kind === 'internal' ? await createInternalTab(entry.url) : await createPageTab(entry.url);
+  if (!result.ok) reopenStack.push(entry);
   return result;
 }
 
@@ -3428,28 +3601,17 @@ async function closeTabsAround(tabId: string, scope: TabCloseScope): Promise<Tab
   return failed ?? { ok: true, state: tabState(), info: getSessionInfo() };
 }
 
-/**
- * Tab verbs belong to the browser destination. While a section view is shown the
- * strip is not visible, so a shortcut resolves to nothing instead of mutating
- * tabs the user cannot see.
- */
-function atBrowserDestination(): boolean {
-  return activeSection === 'home';
-}
-
 function stripTabIds(): string[] {
   return tabModel.list().map((record) => record.id);
 }
 
 function jumpToTabPosition(position: number): void {
-  if (!atBrowserDestination()) return;
   const ids = stripTabIds();
   const target = position === 0 ? ids[ids.length - 1] : ids[position - 1];
   if (target) activateTab(target, true);
 }
 
 function cycleTab(delta: 1 | -1): void {
-  if (!atBrowserDestination()) return;
   const ids = stripTabIds();
   if (ids.length === 0) return;
   const current = ids.indexOf(tabModel.activeId ?? '');
@@ -3458,24 +3620,24 @@ function cycleTab(delta: 1 | -1): void {
   if (target) activateTab(target, true);
 }
 
+function openInternalRoute(route: InternalRouteId): void {
+  void createInternalTab(troveUrlForRoute(route), activeTab()?.id ?? null);
+}
+
 async function menuNewTab(): Promise<void> {
-  if (!atBrowserDestination()) return;
-  await createPageTab(null);
+  await createInternalTab(START_ROUTE_URL);
 }
 
 async function menuNewTabToRight(): Promise<void> {
-  if (!atBrowserDestination()) return;
-  await createPageTab(null, 'user', activeTab()?.id ?? null);
+  await createInternalTab(START_ROUTE_URL, activeTab()?.id ?? null);
 }
 
 async function menuCloseTab(): Promise<void> {
-  if (!atBrowserDestination()) return;
   const tab = activeTab();
   if (tab) await closeTab(tab.id);
 }
 
 async function menuCloseAround(scope: TabCloseScope): Promise<void> {
-  if (!atBrowserDestination()) return;
   const tab = activeTab();
   if (tab) await closeTabsAround(tab.id, scope);
 }
@@ -3489,7 +3651,6 @@ async function menuReopenClosedTab(): Promise<void> {
 }
 
 async function menuDuplicateTab(): Promise<void> {
-  if (!atBrowserDestination()) return;
   const tab = activeTab();
   if (tab) await duplicateTab(tab.id);
 }
@@ -3501,9 +3662,10 @@ function registerIpc(): void {
   const isBaseTrusted = (sender: unknown): boolean => {
     if (sender === chromeView?.webContents) return true;
     if (sender === captureView?.webContents) return true;
-    for (const runtime of sectionRuntime.values()) {
-      if (!runtime.view.webContents.isDestroyed()) {
-        if (sender === runtime.view.webContents) return true;
+    for (const runtime of tabRuntime.values()) {
+      if (runtime.kind !== 'internal') continue;
+      if (!runtime.view.webContents.isDestroyed() && sender === runtime.view.webContents) {
+        return true;
       }
     }
     return false;
@@ -3707,7 +3869,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.captureStart, async (event, rawTabId: unknown) => {
     if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    if (activeSection !== 'home' || !captureManager) {
+    if (!activeTabIsPage() || !captureManager) {
       return { ok: false, error: 'no-active-page' };
     }
     const tabId = captureTabIdFrom(rawTabId);
@@ -3757,7 +3919,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.captureScan, async (event, rawTabId: unknown) => {
     if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    if (activeSection !== 'home' || !captureManager) {
+    if (!activeTabIsPage() || !captureManager) {
       return { ok: false, error: 'no-active-page' };
     }
     const tabId = captureTabIdFrom(rawTabId);
@@ -3775,7 +3937,7 @@ function registerIpc(): void {
     if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
     const candidates = sanitizeCandidates(raw);
     if (!candidates) return { ok: false, error: 'invalid-candidates' };
-    if (activeSection !== 'home' || !captureManager) {
+    if (!activeTabIsPage() || !captureManager) {
       return { ok: false, error: 'no-active-page' };
     }
     const tabId = captureTabIdFrom(rawTabId);
@@ -3847,70 +4009,6 @@ function registerIpc(): void {
     return failure ? { ok: false, error: failure } : { ok: true };
   });
 
-  ipcMain.handle(IPC.openLibrary, (event) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    return activateSection('library');
-  });
-
-  ipcMain.handle(IPC.sectionGetState, (event) => {
-    if (!isTrusted(event)) return sectionState();
-    return sectionState();
-  });
-
-  ipcMain.handle(IPC.sectionActivate, (event, raw: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    const section =
-      raw && typeof raw === 'object' && !Array.isArray(raw)
-        ? (raw as Record<string, unknown>).section
-        : raw;
-    if (!isSectionId(section)) return { ok: false, error: 'invalid-section' };
-    return activateSection(section);
-  });
-
-  ipcMain.handle(IPC.libraryToolbarGet, (event) => {
-    if (!isTrusted(event)) {
-      return {
-        ready: false,
-        view: 'active',
-        total: 0,
-        trashCount: 0,
-        trashSize: 0,
-        vfsConnected: false,
-      } satisfies LibraryToolbarState;
-    }
-    return libraryToolbarState;
-  });
-
-  ipcMain.handle(IPC.libraryToolbarPublish, (event, raw: unknown) => {
-    const libraryRuntime = sectionRuntime.get('library');
-    if (!libraryRuntime || event.sender !== libraryRuntime.view.webContents) {
-      return { ok: false, error: 'untrusted' };
-    }
-    const next = sanitizeLibraryToolbarState(raw);
-    if (!next) return { ok: false, error: 'invalid-state' };
-    libraryToolbarState = next;
-    chromeView?.webContents.send(EVENTS.libraryToolbar, next);
-    return { ok: true };
-  });
-
-  ipcMain.handle(IPC.libraryToolbarCommand, (event, raw: unknown) => {
-    if (event.sender !== chromeView?.webContents) return { ok: false, error: 'untrusted' };
-    const command = sanitizeLibraryToolbarCommand(raw);
-    if (!command) return { ok: false, error: 'invalid-command' };
-    const libraryRuntime = sectionRuntime.get('library');
-    if (!libraryRuntime || libraryRuntime.view.webContents.isDestroyed()) {
-      return { ok: false, error: 'unavailable' };
-    }
-    libraryRuntime.view.webContents.send(EVENTS.libraryToolbarCommand, command);
-    return { ok: true };
-  });
-
-  ipcMain.handle(IPC.navSetCollapsed, (event, raw: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    if (typeof raw !== 'boolean') return { ok: false, error: 'invalid-value' };
-    return setNavCollapsed(raw);
-  });
-
   ipcMain.handle(IPC.windowGetChrome, (event) => {
     if (!isTrusted(event)) return { fullscreen: false, customTitlebar: false };
     return windowChromeState();
@@ -3918,7 +4016,13 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.windowGetGlass, (event) => {
     if (!isTrusted(event) && !isChatTrusted(event)) {
-      return { active: false, backend: 'opaque', reason: 'untrusted', fullscreen: false };
+      return {
+        active: false,
+        backend: 'opaque',
+        materialStyle: 'none',
+        reason: 'untrusted',
+        fullscreen: false,
+      };
     }
     return glassState();
   });
@@ -3928,7 +4032,6 @@ function registerIpc(): void {
       return { ok: false, error: 'untrusted' };
     }
     if (typeof raw !== 'boolean') return { ok: false, error: 'invalid-value' };
-    if (raw && activeSection !== 'home') return { ok: false, error: 'not-home' };
     chromePopoverOpen = raw;
     if (raw) {
       bringChromeToFront();
@@ -4003,7 +4106,13 @@ function registerIpc(): void {
     if (rawUrl !== undefined && rawUrl !== null && typeof rawUrl !== 'string') {
       return { ok: false, error: 'invalid-url' };
     }
-    return createPageTab(typeof rawUrl === 'string' ? rawUrl : null);
+    if (typeof rawUrl === 'string' && isTroveUrl(rawUrl)) {
+      return createInternalTab(rawUrl, activeTab()?.id ?? null);
+    }
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
+      return createPageTab(rawUrl, 'user', activeTab()?.id ?? null);
+    }
+    return createInternalTab(START_ROUTE_URL, activeTab()?.id ?? null);
   });
 
   ipcMain.handle(IPC.tabClose, async (event, raw: unknown) => {
@@ -4295,8 +4404,6 @@ function registerIpc(): void {
         chatSelection: null,
         chatPermissionMode: 'auto',
         captureOpen: false,
-        activeSection: 'home',
-        navCollapsed: true,
         searchEngine: DEFAULT_SEARCH_ENGINE,
         themeMode: 'system',
         language: null,
@@ -4341,7 +4448,6 @@ function registerIpc(): void {
       persistAppPreferences();
       installMenu();
       updateTrayMenu();
-      publishSection();
       return { ok: true, preferences: appPreferences };
     } catch (error) {
       return { ok: false, error: String(error) };
@@ -5032,7 +5138,7 @@ async function createWindow(): Promise<void> {
   const glassBackend = bootGlassBackend();
   const glassActive = glassBackend !== 'opaque';
   console.log(
-    `[glass] backend=${glassBackend} liquid=${glassSupport.liquid} reduceTransparency=${glassSupport.reduceTransparency}`
+    `[glass] backend=${glassBackend} style=${glassBackend === 'liquid' ? resolveGlassStyle() : glassBackend === 'vibrancy' ? 'classic' : 'none'} liquid=${glassSupport.liquid} reduceTransparency=${glassSupport.reduceTransparency}`
   );
 
   win = new BaseWindow({
@@ -5094,26 +5200,32 @@ async function createWindow(): Promise<void> {
   hardenWebSession(SHARED_PARTITION, permissionQueueFor(SHARED_PARTITION));
 
   const restored = loadBrowserSession();
-  const firstPage = createTabRuntime(SHARED_PARTITION, true);
+  const restoredEntries = (restored?.entries ?? []).filter(
+    (entry) => !(entry.kind === 'page' && uiDevServerUrl() !== null && isUiDevUrl(entry.url))
+  );
+  const restoredTabs: TabRuntime[] = [];
+  for (const entry of restoredEntries) {
+    if (entry.kind === 'internal') {
+      const tab = createInternalTabRuntime(internalRouteForUrl(entry.url)?.id ?? null, null);
+      restoredTabs.push(tab);
+      void tab.view.webContents.loadURL(entry.url).catch(() => undefined);
+    } else {
+      const tab = createTabRuntime(SHARED_PARTITION, true);
+      restoredTabs.push(tab);
+      void tab.view.webContents.loadURL(entry.url).catch(() => undefined);
+    }
+  }
+  const firstPage = restoredTabs[0] ?? createInternalTabRuntime('start');
+  if (restoredTabs.length === 0) {
+    void firstPage.view.webContents.loadURL(START_ROUTE_URL).catch(() => undefined);
+  }
   lastPageTabId = firstPage.id;
 
   agentProfile = 'shared';
   agentPartition = SHARED_PARTITION;
 
-  const restoredPages = [firstPage];
-  const restoredUrls =
-    restored && uiDevServerUrl() === null
-      ? restored.pages.filter((url) => !isUiDevUrl(url))
-      : (restored?.pages ?? []);
-  if (restored) {
-    for (const url of restoredUrls.slice(1)) {
-      const tab = createTabRuntime(SHARED_PARTITION, true);
-      restoredPages.push(tab);
-      void tab.view.webContents.loadURL(url).catch(() => undefined);
-    }
-  }
   const restoredActivePage =
-    restoredPages[Math.min(restoredPages.length - 1, restored?.activePageIndex ?? 0)] ?? firstPage;
+    restoredTabs[Math.min(restoredTabs.length - 1, restored?.activeIndex ?? 0)] ?? firstPage;
   lastPageTabId = restoredActivePage.id;
 
   hardenChromeView(chromeView);
@@ -5224,16 +5336,8 @@ async function createWindow(): Promise<void> {
 
   const chromeFirstFrame = waitForFirstPaint(chromeView.webContents);
   await loadUiPage(chromeView.webContents, RENDERER_PAGE);
-  if (restoredUrls[0]) {
-    await firstPage.view.webContents.loadURL(restoredUrls[0]).catch(() => undefined);
-  } else {
-    await loadUiPage(firstPage.view.webContents, START_PAGE);
-  }
 
-  if (activeSection !== 'home') {
-    ensureSectionView(activeSection);
-    attachActiveContent(false);
-  } else if (restoredActivePage.id !== firstPage.id) {
+  if (restoredActivePage.id !== firstPage.id) {
     activateTab(restoredActivePage.id, false);
   } else {
     attachActiveContent(false);
@@ -5243,7 +5347,6 @@ async function createWindow(): Promise<void> {
   publishActiveTabState(active);
   sessionReady = true;
   publishTabs();
-  publishSection();
   evaluateChatPresentation({ animate: true, focus: false });
 
   void chromeFirstFrame.then(() => {
@@ -5283,8 +5386,6 @@ if (!app.requestSingleInstanceLock()) {
     rememberedWindowState = loadWindowState(windowStatePath());
     bootThemeResolved = applyNativeTheme(appPreferences.themeMode);
     historyStore = openHistoryStore();
-    activeSection = appPreferences.activeSection;
-    navCollapsed = appPreferences.navCollapsed;
     panelState = {
       chatOpen: appPreferences.chatOpen,
       captureOpen: appPreferences.captureOpen,
@@ -5785,6 +5886,10 @@ if (!app.requestSingleInstanceLock()) {
     const mediaWorkspace = () => backendManager?.getInfo().workspacePath;
     registerMediaProtocol(session.fromPartition('persist:ui').protocol, mediaWorkspace);
     registerMediaProtocol(session.fromPartition(SHARED_PARTITION).protocol, mediaWorkspace);
+    registerTroveProtocol(session.fromPartition('persist:ui').protocol, {
+      uiDir: UI_DIR,
+      devServerUrl: uiDevServerUrl(),
+    });
 
     await createWindow();
     setupTray();

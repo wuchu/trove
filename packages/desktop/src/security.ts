@@ -1,6 +1,7 @@
 import type { WebContentsView, WebPreferences } from 'electron';
 import { installSessionPermissionHandlers, type PermissionQueue } from './permissions';
 import { normalizeNavigationUrl } from './ipc/contract';
+import { isTroveUrl } from './browser/internal-routes';
 import { session } from 'electron';
 
 export function contentWebPreferences(partition = 'persist:web'): WebPreferences {
@@ -18,8 +19,16 @@ export function hardenWebSession(partition: string, permissionQueue: PermissionQ
   installSessionPermissionHandlers(session.fromPartition(partition), permissionQueue);
 }
 
-export function hardenContentView(view: WebContentsView, onPopup: (url: string) => void): void {
+export function hardenContentView(
+  view: WebContentsView,
+  onPopup: (url: string) => void,
+  onInternalPopup?: (url: string) => void
+): void {
   view.webContents.setWindowOpenHandler(({ url }) => {
+    if (isTroveUrl(url)) {
+      onInternalPopup?.(url);
+      return { action: 'deny' };
+    }
     const normalized = normalizeNavigationUrl(url);
     if (normalized) onPopup(normalized);
     return { action: 'deny' };

@@ -233,4 +233,33 @@ describe('rankOmniboxSuggestions', () => {
     });
     expect(results.inline).toBeNull();
   });
+
+  it('suggests internal routes by trove prefix and localized name', () => {
+    const routes = [
+      { id: 'library', title: '媒体库', url: 'trove://library/' },
+      { id: 'tags', title: '标签', url: 'trove://tags/' },
+    ];
+    const byPrefix = rankOmniboxSuggestions({
+      query: 'trove',
+      target: resolveOmniboxInput('trove'),
+      engine: 'google',
+      history: [],
+      tabs: [],
+      internalRoutes: routes,
+      now: NOW,
+    });
+    expect(byPrefix.suggestions.some((item) => item.url === 'trove://library/')).toBe(true);
+    expect(byPrefix.suggestions.some((item) => item.url === 'trove://tags/')).toBe(true);
+
+    const byName = rankOmniboxSuggestions({
+      query: '媒体库',
+      target: resolveOmniboxInput('媒体库'),
+      engine: 'google',
+      history: [],
+      tabs: [],
+      internalRoutes: routes,
+      now: NOW,
+    });
+    expect(byName.suggestions.some((item) => item.url === 'trove://library/')).toBe(true);
+  });
 });

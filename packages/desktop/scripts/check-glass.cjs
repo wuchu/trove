@@ -62,14 +62,22 @@ async function run() {
   const titlebar = addon.addRegion(
     handle,
     { x: 0, y: 0, width: 640, height: 44, cornerRadius: 0 },
-    { cornerRadius: 0, tint: '#EFEFEE', tintAlpha: 0.22 }
+    { cornerRadius: 0, tint: '#EFEFEE', tintAlpha: 0.1, style: 'clear' }
   );
-  const chat = addon.addRegion(
+  // Side-by-side comparison: the left half keeps the regular material, the
+  // right half uses the clear material the app ships.
+  const regular = addon.addRegion(
     handle,
-    { x: 240, y: 44, width: 400, height: 376, cornerRadius: 16 },
-    { cornerRadius: 16, tint: '#EFEFEE', tintAlpha: 0.22 }
+    { x: 0, y: 44, width: 318, height: 376, cornerRadius: 0 },
+    { cornerRadius: 0, tint: '#EFEFEE', tintAlpha: 0.1, style: 'regular' }
   );
-  result.added = [titlebar, chat];
+  const clear = addon.addRegion(
+    handle,
+    { x: 322, y: 44, width: 318, height: 376, cornerRadius: 16 },
+    { cornerRadius: 16, tint: '#EFEFEE', tintAlpha: 0.1, style: 'clear' }
+  );
+  result.added = [titlebar, regular, clear];
+  result.styles = { titlebar: 'clear', regular: 'regular', clear: 'clear' };
   await wait(200);
 
   result.frameUpdated = addon.setRegionFrame(titlebar, {
@@ -79,14 +87,16 @@ async function run() {
     height: 52,
     cornerRadius: 0,
   });
-  result.optionsUpdated = addon.setRegionOptions(chat, {
+  result.optionsUpdated = addon.setRegionOptions(clear, {
     cornerRadius: 20,
     tint: '#1F1F1F',
-    tintAlpha: 0.3,
+    tintAlpha: 0.1,
+    style: 'clear',
   });
   await wait(200);
 
-  result.removed = addon.removeRegion(chat);
+  result.removed = addon.removeRegion(regular);
+  result.removedClear = addon.removeRegion(clear);
   await wait(100);
   result.removedAll = addon.removeAllRegions(handle);
   await wait(100);

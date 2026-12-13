@@ -317,7 +317,7 @@ app.whenReady().then(async () => {
         jumpToLastTab: record('jumpToLastTab'),
         nextTab: record('nextTab'),
         previousTab: record('previousTab'),
-        selectSection: (section) => calls.push({ name: 'selectSection', args: [section] }),
+        openInternalRoute: (route) => calls.push({ name: 'openInternalRoute', args: [route] }),
       },
       (key) => key
     );

@@ -3,60 +3,62 @@
 ## Purpose
 
 Defines the desktop console implemented entirely in the `ui` workspace package — its section composition, typed desktop bridge data access, live backend updates, theme modes, and media actions.
+
 ## Requirements
+
 ### Requirement: Desktop-owned console source
 
-The desktop console SHALL be implemented entirely in the `ui` workspace package. The desktop host SHALL load only HTML and assets emitted by the `ui` build for console sections.
+The desktop console SHALL be implemented entirely in the `ui` workspace package. The desktop host SHALL load only HTML and assets emitted by the `ui` build for internal pages, served through the application's `trove://` scheme.
 
 #### Scenario: Console sources live in the UI package
 
 - **WHEN** developers inspect `packages/ui/src/`
-- **THEN** it SHALL contain the media library, tag governance, media storage settings, automation task, and settings sources used by desktop sections
+- **THEN** it SHALL contain the media library, tag governance, media storage settings, automation task, and settings sources used by internal pages
 
 #### Scenario: Desktop loads only UI build output
 
-- **WHEN** the desktop main process creates a 媒体库, 标签, 自动任务, or 设置 section view
-- **THEN** it SHALL load an HTML document emitted by the `ui` package
+- **WHEN** the desktop main process serves or opens `trove://library/`, `trove://tags/`, `trove://automations/`, or `trove://settings/`
+- **THEN** it SHALL serve an HTML document emitted by the `ui` package
 - **AND** it SHALL NOT register or navigate to an `options://` URL
 
 ### Requirement: Console section composition
 
-The desktop console SHALL be divided into four section surfaces that match the global rail destinations: 媒体库, 标签, 自动任务, and 设置. Each section SHALL fill the content region and SHALL NOT render its own application navigation.
+The desktop console SHALL be divided into four internal pages at `trove://library/`, `trove://tags/`, `trove://automations/`, and `trove://settings/`. Each page SHALL fill the content region and SHALL NOT render its own application navigation.
 
 #### Scenario: Media library section
 
-- **WHEN** the user opens 媒体库
-- **THEN** the section SHALL render the virtualized masonry media library with its active and trash views
+- **WHEN** the user opens `trove://library/`
+- **THEN** the page SHALL render the virtualized masonry media library with its active and trash views
 - **AND** it SHALL support search, tag filtering, selection, and media detail
 
 #### Scenario: Tags section
 
-- **WHEN** the user opens 标签
-- **THEN** the section SHALL render the system tags and the AI tag vocabulary
+- **WHEN** the user opens `trove://tags/`
+- **THEN** the page SHALL render the system tags and the AI tag vocabulary
 - **AND** it SHALL allow refreshing, pinning, renaming, merging, and deleting vocabulary tags
 
 #### Scenario: Automations section
 
-- **WHEN** the user opens 自动任务
-- **THEN** the section SHALL render the standard automation task list, including seeded 自动打标签 and 自动重命名 tasks
+- **WHEN** the user opens `trove://automations/`
+- **THEN** the page SHALL render the standard automation task list, including seeded 自动打标签 and 自动重命名 tasks
 - **AND** it SHALL provide the create, run, open-conversation, edit, enable, and delete controls for every task
 
 #### Scenario: Settings section
 
-- **WHEN** the user opens 设置
-- **THEN** the section SHALL render the AI settings, appearance, workspace, media storage directory, advanced diagnostics, video capture, media index maintenance, and desktop controls
-- **AND** the global rail SHALL remain the sole application navigation
+- **WHEN** the user opens `trove://settings/`
+- **THEN** the page SHALL render the AI settings, appearance, workspace, media storage directory, advanced diagnostics, video capture, media index maintenance, and desktop controls
+- **AND** the tab strip SHALL remain the sole application navigation
 
 #### Scenario: No tasks destination
 
 - **WHEN** the console renders
-- **THEN** it SHALL NOT provide a 任务 section or any archive configuration surface
+- **THEN** it SHALL NOT provide a 任务 page or any archive configuration surface
 - **AND** archive configuration SHALL NOT appear as a task card elsewhere
 
 #### Scenario: No duplicate console navigation
 
-- **WHEN** any console section renders
-- **THEN** it SHALL NOT render the legacy Options console left navigation or section tabs
+- **WHEN** any console page renders
+- **THEN** it SHALL NOT render the legacy Options console left navigation or section tabs outside its in-page configuration tabs
 
 ### Requirement: Typed desktop bridge data access
 
@@ -85,29 +87,39 @@ Console code SHALL read and write data through the typed `window.desktop` bridge
 
 ### Requirement: Live backend updates
 
-Console sections SHALL keep their displayed state current by subscribing to desktop backend events and by refreshing when a section becomes active again.
+Console pages SHALL keep their displayed state current by subscribing to desktop backend events and by refreshing when their tab becomes active again.
 
 #### Scenario: Automation updates
 
 - **WHEN** the main process broadcasts an automation list update
-- **THEN** the 自动任务 section SHALL update its task rows and last-run status without a document reload
+- **THEN** the automations page SHALL update its task rows and last-run status without a document reload
 
 #### Scenario: Tag updates
+
 - **WHEN** the backend emits `tags:updated`
-- **THEN** the 标签 and 媒体库 sections SHALL refresh the tag vocabulary they display
+- **THEN** the tags and media library pages SHALL refresh the tag vocabulary they display
 
 #### Scenario: Media changes
+
 - **WHEN** the backend emits `file:captured`, `file:trashed`, `file:restored`, `file:purged`, or a trash event
-- **THEN** the 媒体库 section SHALL schedule a debounced reload of the active view
+- **THEN** the media library page SHALL schedule a debounced reload of the active view
 
 #### Scenario: Reactivated section
-- **WHEN** a console section becomes active after being hidden
+
+- **WHEN** an internal page becomes active after being hidden
 - **THEN** it SHALL refresh the data it owns
-- **AND** it SHALL NOT rely on React state shared with another section
+- **AND** it SHALL NOT rely on React state shared with another page instance
+
+#### Scenario: Multiple instances
+
+- **WHEN** two instances of the same internal page are open
+- **THEN** each instance SHALL keep its own view state
+- **AND** both SHALL reflect backend broadcasts
 
 #### Scenario: Backend unavailable
+
 - **WHEN** the backend is not connected
-- **THEN** a console section SHALL show an explicit unavailable or disconnected state with a retry action
+- **THEN** a console page SHALL show an explicit unavailable or disconnected state with a retry action
 - **AND** it SHALL NOT present previously loaded rows as current
 
 ### Requirement: Console theme modes
@@ -115,30 +127,35 @@ Console sections SHALL keep their displayed state current by subscribing to desk
 The desktop console SHALL support `system`, `light`, and `dark` theme modes, persisted locally and shared across all desktop surfaces.
 
 #### Scenario: Persist the selected mode
-- **WHEN** the user selects a theme mode in 设置
+
+- **WHEN** the user selects a theme mode in `trove://settings/`
 - **THEN** the mode SHALL be stored under one desktop theme key in `localStorage`
-- **AND** 媒体库, 标签, 自动任务, and 设置 SHALL apply the same mode
-- **AND** 设置 SHALL offer 跟随系统, 亮色, and 暗色
+- **AND** every internal page, the shell, capture panel, omnibox overlay, and chat SHALL apply the same mode
+- **AND** the settings page SHALL offer 跟随系统, 亮色, and 暗色
 
 #### Scenario: Migrate the legacy mode
+
 - **WHEN** the stored mode is the legacy `auto` value
 - **THEN** the console SHALL resolve and display it as `system`
 - **AND** a subsequent change SHALL persist the new mode value
 
 #### Scenario: Follow the system in system mode
+
 - **WHEN** the saved mode is `system`
-- **THEN** each console section SHALL follow `prefers-color-scheme`
+- **THEN** each console page SHALL follow `prefers-color-scheme`
 - **AND** it SHALL update immediately when the system theme changes
 
 #### Scenario: Apply theme to Ant Design and page styles
-- **WHEN** a console section renders in light or dark mode
+
+- **WHEN** a console page renders in light or dark mode
 - **THEN** it SHALL receive the matching Ant Design algorithm and palette from the shared desktop theme provider
 - **AND** it SHALL set a matching `data-theme` value and `color-scheme` on the document
 - **AND** its CSS SHALL resolve from the shared semantic variables rather than a console-private palette
 
 #### Scenario: All desktop surfaces share the mode
+
 - **WHEN** the console is in light or dark mode
-- **THEN** the Home shell, capture panel, omnibox overlay, and chat SHALL apply the same resolved mode
+- **THEN** the shell, capture panel, omnibox overlay, and chat SHALL apply the same resolved mode
 - **AND** the console SHALL NOT assume a fixed dark chrome
 
 ### Requirement: Console media actions
@@ -161,7 +178,7 @@ The console media library SHALL perform media management through the typed deskt
 
 ### Requirement: Settings configuration tabs
 
-The 设置 section SHALL organize its configuration surfaces into an in-section tab bar instead of a single scrolling card stack. The tab bar SHALL contain five tabs — 通用, AI, 捕获, 存储与数据, and 诊断 — and SHALL select 通用 by default. Each existing configuration surface SHALL appear in exactly one tab:
+The settings page SHALL organize its configuration surfaces into an in-section tab bar instead of a single scrolling card stack. The tab bar SHALL contain five tabs — 通用, AI, 捕获, 存储与数据, and 诊断 — and SHALL select 通用 by default. Each existing configuration surface SHALL appear in exactly one tab:
 
 - 通用: desktop controls (session, launch at login, search engine, history, backend), the 站点权限 stored-permission card, and appearance/theme.
 - AI: an inner sub-tab bar described below; no AI card SHALL render outside it.
@@ -178,11 +195,11 @@ The AI tab SHALL provide four sub-tabs — 提供商, 助手, 工具, and 技能
 
 The AI tab SHALL NOT expose an Ollama endpoint, vision model, output language, or chat concurrency control. Those values SHALL be derived from the provider and model of the automation task that invokes media processing.
 
-Both tab bars SHALL be in-section organization mechanisms and SHALL NOT replace or duplicate the global rail as section-level navigation. 工具 SHALL NOT be a rail destination. Inactive tabs and sub-tabs SHALL NOT render their contents until first selected, and a previously visited tab or sub-tab SHALL remain mounted across switches so unsaved drafts and form state are preserved. Both bars SHALL expose stable test identifiers for the bar, each tab, and each pane.
+Both tab bars SHALL be in-section organization mechanisms and SHALL NOT introduce section-level navigation. 工具 SHALL NOT be an internal page route. Inactive tabs and sub-tabs SHALL NOT render their contents until first selected, and a previously visited tab or sub-tab SHALL remain mounted across switches so unsaved drafts and form state are preserved. Both bars SHALL expose stable test identifiers for the bar, each tab, and each pane.
 
 #### Scenario: Default tab on entry
 
-- **WHEN** the user opens 设置
+- **WHEN** the user opens `trove://settings/`
 - **THEN** 通用 SHALL be the selected tab
 - **AND** the 桌面 and 外观 cards SHALL be visible
 - **AND** no other tab's cards SHALL be visible
@@ -216,13 +233,12 @@ Both tab bars SHALL be in-section organization mechanisms and SHALL NOT replace 
 #### Scenario: Global navigation remains unchanged
 
 - **WHEN** the settings tabs are rendered
-- **THEN** the global rail SHALL remain the only section-level navigation
-- **AND** the rail SHALL contain 首页, 媒体库, 标签, 任务, 自动任务, and 设置
-- **AND** activating a settings tab or AI sub-tab SHALL NOT change the active rail section
+- **THEN** the tab strip SHALL remain the only application navigation
+- **AND** activating a settings tab or AI sub-tab SHALL NOT change the active browser tab
 
 #### Scenario: Inactive tabs defer rendering
 
-- **WHEN** 设置 is opened and only 通用 has been visited
+- **WHEN** `trove://settings/` is opened and only 通用 has been visited
 - **THEN** AI, 捕获, 存储与数据, and 诊断 tab contents SHALL NOT render or fetch
 - **AND** selecting a tab for the first time SHALL render its contents
 - **AND** unvisited AI sub-tabs SHALL NOT render or fetch until selected
@@ -233,4 +249,3 @@ Both tab bars SHALL be in-section organization mechanisms and SHALL NOT replace 
 - **THEN** the 站点权限 card SHALL list the stored decisions for the active profile with origin, permission, and decision
 - **AND** each entry SHALL offer a revoke action
 - **AND** the card SHALL offer a clear-all action
-

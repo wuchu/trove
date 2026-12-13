@@ -2,6 +2,8 @@ import type { PiToolHandler, PiToolManifest, PiToolResult } from '../pi/protocol
 
 export interface TabToolInfo {
   id: string;
+  kind: 'page' | 'internal';
+  route: string | null;
   title: string;
   url: string;
   active: boolean;
@@ -94,7 +96,7 @@ function requireString(record: Record<string, unknown>, key: string): string {
 }
 
 function tabText(tab: TabToolInfo): string {
-  return `${tab.id} · ${tab.title} · ${tab.url} · owner=${tab.owner}${tab.active ? ' · active' : ''}`;
+  return `${tab.id} · ${tab.kind} · ${tab.title} · ${tab.url} · owner=${tab.owner}${tab.active ? ' · active' : ''}`;
 }
 
 export function createTabTools(options: TabToolOptions): TabToolSet {
@@ -132,6 +134,8 @@ export function createTabTools(options: TabToolOptions): TabToolSet {
 
     tabs_close: async (args): Promise<PiToolResult> => {
       const tabId = requireString(asRecord(args), 'tabId');
+      const target = options.listTabs().find((tab) => tab.id === tabId);
+      if (target?.kind === 'internal') throw new Error('Internal pages cannot be closed by tools');
       const result = await options.closeTab(tabId);
       if (!result.closed) {
         throw new Error(result.reason ?? 'Tab was not closed');

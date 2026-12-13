@@ -7,6 +7,10 @@ export function elideUrl(raw: string): string {
   if (!trimmed) return '';
   try {
     const url = new URL(trimmed);
+    if (url.protocol === 'trove:') {
+      const routePath = url.pathname === '/' ? '' : url.pathname.replace(/\/$/, '');
+      return `trove://${url.host}${routePath}${url.search}${url.hash}`;
+    }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return trimmed;
     const host = url.host.replace(/^www\./i, '');
     const path = url.pathname === '/' ? '' : url.pathname.replace(/\/$/, '');

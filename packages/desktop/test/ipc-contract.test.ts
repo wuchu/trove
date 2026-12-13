@@ -8,7 +8,13 @@ import {
   sanitizeCandidatePreviewInput,
   sanitizeCandidates,
 } from '../src/ipc/contract';
-import type { BrowserTabState, CandidatePreviewResult } from '../src/ipc/contract';
+import type {
+  BrowserTabState,
+  CandidatePreviewResult,
+  PermissionBubbleState,
+  PermissionQueueSnapshot,
+  PermissionRequestState,
+} from '../src/ipc/contract';
 
 describe('IPC channels', () => {
   it('exposes the diagnostics channels', () => {
@@ -103,6 +109,26 @@ describe('permission IPC surface', () => {
     expect(EVENTS.permissionQueue).toBe('desktop:permission-queue');
     expect('permissionRequest' in EVENTS).toBe(false);
     expect('permissionResolved' in EVENTS).toBe(false);
+  });
+
+  it('exposes the address-bar bubble surface', () => {
+    expect(IPC.permissionBubbleOpen).toBe('desktop:permission-bubble-open');
+    expect(IPC.permissionBubbleDismiss).toBe('desktop:permission-bubble-dismiss');
+    expect(IPC.permissionBubbleAnchor).toBe('desktop:permission-bubble-anchor');
+    expect(IPC.permissionBubbleHeight).toBe('desktop:permission-bubble-height');
+    expect(IPC.permissionBubbleFocus).toBe('desktop:permission-bubble-focus');
+    expect(EVENTS.permissionBubbleState).toBe('desktop:permission-bubble-state');
+  });
+
+  it('attributes pending requests to their tab and drops the timeout notice', () => {
+    expectTypeOf<PermissionQueueSnapshot>().toEqualTypeOf<{
+      requests: PermissionRequestState[];
+    }>();
+    expectTypeOf<PermissionRequestState['tabId']>().toEqualTypeOf<string | null>();
+    expectTypeOf<PermissionBubbleState>().toEqualTypeOf<{
+      request: PermissionRequestState | null;
+      pending: number;
+    }>();
   });
 });
 

@@ -2,25 +2,24 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PermissionQueueSnapshot } from '../src/bridge/types';
+import type { PermissionQueueSnapshot, PermissionRequestState } from '../src/bridge/types';
 
 type Listener<T> = (value: T) => void;
 
 const queueListeners = new Set<Listener<PermissionQueueSnapshot>>();
 const confirmListeners = new Set<Listener<{ id: string; title?: string; message?: string }>>();
 
+const permissionBubbleOpen = vi.fn(async () => ({ ok: true }));
 const permissionRespond = vi.fn(async () => ({ ok: true }));
+const confirmRespond = vi.fn(async () => ({ ok: true }));
 
-function request(id: string, origin: string): PermissionQueueSnapshot {
+function request(id: string, origin: string, tabId: string | null): PermissionRequestState {
   return {
-    current: {
-      id,
-      origin,
-      permission: 'notifications',
-      requestingUrl: `${origin}/page`,
-    },
-    pending: 0,
-    notice: null,
+    id,
+    tabId,
+    permission: 'media',
+    origin,
+    requestingUrl: `${origin}/page`,
   };
 }
 
@@ -33,10 +32,33 @@ const api = {
     confirmListeners.add(listener);
     return () => confirmListeners.delete(listener);
   },
-  confirmRespond: vi.fn(async () => ({ ok: true })),
+  permissionBubbleOpen,
   permissionRespond,
+  confirmRespond,
   backendGetInfo: vi.fn(async () => ({ profile: 'development' })),
-  tabsGetState: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+  tabsGetState: vi.fn(async () => ({
+    tabs: [
+      {
+        id: 'tab-a',
+        title: 'A',
+        url: 'https://a.example/',
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+        active: true,
+        closable: true,
+        owner: 'user',
+        capturing: false,
+        faviconUrl: null,
+        audible: false,
+        muted: false,
+        secure: true,
+        pendingUrl: null,
+      },
+    ],
+    activeTabId: 'tab-a',
+  })),
   sectionGetState: vi.fn(async () => ({
     activeSection: 'home',
     navCollapsed: true,
@@ -81,19 +103,9 @@ function text(): string {
   return host?.textContent ?? '';
 }
 
-function emitQueue(snapshot: PermissionQueueSnapshot) {
+function emitQueue(requests: PermissionRequestState[]) {
   act(() => {
-    for (const listener of queueListeners) listener(snapshot);
-  });
-}
-
-function clickButton(label: string) {
-  const button = [...document.querySelectorAll('button')].find(
-    (candidate) => candidate.textContent?.trim() === label
-  );
-  expect(button).toBeTruthy();
-  act(() => {
-    button!.click();
+    for (const listener of queueListeners) listener({ requests });
   });
 }
 
@@ -103,7 +115,9 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  permissionBubbleOpen.mockClear();
   permissionRespond.mockClear();
+  confirmRespond.mockClear();
   queueListeners.clear();
   confirmListeners.clear();
 });
@@ -115,48 +129,78 @@ afterEach(() => {
   host = null;
 });
 
-describe('shell permission queue', () => {
-  it('shows the head request with a pending count and advances after answering', async () => {
+describe('shell permission badge', () => {
+  it('shows the active tab count in the address bar and opens the bubble on click', async () => {
     await renderShell();
-    emitQueue({ ...request('permission-1', 'https://a.example'), pending: 1 });
+    emitQueue([request('permission-1', 'https://a.example', 'tab-a')]);
     await flush();
 
-    expect(text()).toContain('权限请求');
-    expect(text()).toContain('https://a.example');
-    expect(text()).toContain('还有 1 个待处理请求');
+    const badge = document.querySelector('#permission-badge');
+    expect(badge).toBeTruthy();
+    expect(badge?.textContent).toContain('1');
+    expect(badge?.getAttribute('aria-label')).toContain('1');
 
-    clickButton('允许');
+    act(() => {
+      (badge as HTMLButtonElement).click();
+    });
     await flush();
-    expect(permissionRespond).toHaveBeenCalledWith('permission-1', true);
-
-    emitQueue(request('permission-2', 'https://b.example'));
-    await flush();
-    expect(text()).toContain('https://b.example');
-    expect(text()).not.toContain('https://a.example');
+    expect(permissionBubbleOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('treats Escape as deny for the current request', async () => {
+  it('counts only requests that belong to the active tab', async () => {
     await renderShell();
-    emitQueue(request('permission-3', 'https://c.example'));
+    emitQueue([
+      request('permission-1', 'https://a.example', 'tab-a'),
+      request('permission-2', 'https://b.example', 'tab-a'),
+      request('permission-3', 'https://c.example', 'tab-b'),
+    ]);
     await flush();
+
+    const badge = document.querySelector('#permission-badge');
+    expect(badge?.textContent).toContain('2');
+  });
+
+  it('hides the badge for background-tab requests and when the queue drains', async () => {
+    await renderShell();
+    emitQueue([request('permission-4', 'https://b.example', 'tab-b')]);
+    await flush();
+    expect(document.querySelector('#permission-badge')).toBeNull();
+
+    emitQueue([]);
+    await flush();
+    expect(document.querySelector('#permission-badge')).toBeNull();
+  });
+
+  it('no longer renders a permission modal and leaves Escape to the page', async () => {
+    await renderShell();
+    emitQueue([request('permission-5', 'https://c.example', 'tab-a')]);
+    await flush();
+
+    expect(document.querySelector('#modal-layer')).toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    await flush();
+    expect(permissionRespond).not.toHaveBeenCalled();
+    expect(text()).not.toContain('已超时');
+  });
+});
+
+describe('shell confirm modal', () => {
+  it('still answers confirmations through the modal', async () => {
+    await renderShell();
+    act(() => {
+      for (const listener of confirmListeners) {
+        listener({ id: 'confirm-1', title: '关闭用户标签', message: '需要确认' });
+      }
+    });
+    await flush();
+    expect(text()).toContain('关闭用户标签');
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
     await flush();
-    expect(permissionRespond).toHaveBeenCalledWith('permission-3', false);
-  });
-
-  it('surfaces a timeout notice when the queue drains without a current request', async () => {
-    await renderShell();
-    emitQueue({
-      current: null,
-      pending: 0,
-      notice: { origin: 'https://d.example', permission: 'notifications' },
-    });
-    await flush();
-
-    expect(text()).toContain('已超时');
-    expect(text()).toContain('https://d.example');
+    expect(confirmRespond).toHaveBeenCalledWith('confirm-1', false);
   });
 });

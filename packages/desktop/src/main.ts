@@ -18,6 +18,9 @@ import {
 } from 'electron';
 import type {
   ContextMenuParams,
+  Event as ElectronEvent,
+  Input as ElectronInput,
+  InputEvent as ElectronInputEvent,
   IpcMainInvokeEvent,
   MenuItemConstructorOptions,
   NativeImage,
@@ -30,6 +33,7 @@ import {
   computeCapturePanel,
   computeLayout,
   computeOmniboxOverlayRect,
+  computePermissionBubbleRect,
   OMNIBOX_MAX_ROWS,
   resolveChatDock,
   type SectionId,
@@ -87,7 +91,9 @@ import {
   type PanelState,
   type IpcResult,
   type NavigationState,
+  type PermissionBubbleState,
   type PermissionQueueSnapshot,
+  type PermissionRequestState,
   type SectionActionResult,
   type SectionState,
   type SessionInfo,
@@ -105,6 +111,7 @@ import { resolveTabTitle } from './browser/tab-title';
 import { ReopenStack } from './browser/reopen-stack';
 import { FaviconCache, pickFaviconCandidate } from './browser/favicon';
 import { createTabIdentityIpcHandlers } from './browser/tab-identity-ipc';
+import { permissionInputAction, resolvePermissionBubbleView } from './browser/permission-bubble';
 import { fetchFaviconDataUrl } from './browser/favicon-fetch';
 import {
   isHttpUrl,
@@ -366,6 +373,7 @@ const UI_PAGES_DIR = path.join(UI_DIR, 'pages');
 const RENDERER_PAGE = 'index.html';
 const CAPTURE_PANEL_PAGE = 'capture.html';
 const OMNIBOX_PAGE = 'omnibox.html';
+const PERMISSION_BUBBLE_PAGE = 'permission-bubble.html';
 const CHAT_PAGE = 'chat.html';
 const START_PAGE = 'static/start.html';
 const ERROR_PAGE = 'static/error.html';
@@ -494,6 +502,22 @@ let captureView: WebContentsView | null = null;
 let captureViewAttached = false;
 let omniboxView: WebContentsView | null = null;
 let omniboxViewAttached = false;
+let permissionBubbleView: WebContentsView | null = null;
+let permissionBubbleAttached = false;
+let permissionBubbleReady = false;
+let permissionBubbleAnchor: OmniboxRect | null = null;
+let permissionBubbleHeight = 0;
+let permissionBubbleDismissedId: string | null = null;
+let permissionBubbleForcedId: string | null = null;
+let permissionBubbleStateKey = '';
+let permissionBubbleCurrentState: PermissionBubbleState | null = null;
+let permissionAddressFocused = false;
+let permissionInputGuard: {
+  contents: WebContents;
+  keyHandler: (event: ElectronEvent, input: ElectronInput) => void;
+  pointerHandler: (event: ElectronEvent, input: ElectronInputEvent) => void;
+} | null = null;
+const permissionRequestsByPartition = new Map<string, PermissionRequestState[]>();
 let chatSidecar: ChatWindowHost | null = null;
 let mainGlass: GlassRegionController | null = null;
 const glassSupport = probeGlassSupport();
@@ -1757,21 +1781,217 @@ function bringChromeToFront(): void {
   win.contentView.addChildView(chromeView);
 }
 
-function permissionPromptActive(): boolean {
-  for (const queue of permissionQueues.values()) {
-    if (!queue.isIdle()) return true;
-  }
-  return false;
+function aggregatePermissionRequests(): PermissionRequestState[] {
+  return [...permissionRequestsByPartition.values()].flat();
 }
 
-function emitPermissionSnapshot(snapshot: PermissionQueueSnapshot): void {
+function publishPermissionQueue(): void {
   if (chromeView && !chromeView.webContents.isDestroyed()) {
-    chromeView.webContents.send(EVENTS.permissionQueue, snapshot);
+    chromeView.webContents.send(EVENTS.permissionQueue, {
+      requests: aggregatePermissionRequests(),
+    } satisfies PermissionQueueSnapshot);
   }
-  if (snapshot.current) bringChromeToFront();
-  if (!permissionPromptActive() && pendingConfirmations.size === 0) {
-    attachActiveContent(false);
+  updatePermissionBubble();
+}
+
+function emitPermissionSnapshot(partition: string, snapshot: PermissionQueueSnapshot): void {
+  permissionRequestsByPartition.set(partition, snapshot.requests);
+  publishPermissionQueue();
+}
+
+function currentPermissionHead(): PermissionRequestState | null {
+  const tabId = activeTab()?.id ?? null;
+  if (!tabId) return null;
+  return aggregatePermissionRequests().find((request) => request.tabId === tabId) ?? null;
+}
+
+function dismissPermissionBubble(): void {
+  const head = currentPermissionHead();
+  if (head) permissionBubbleDismissedId = head.id;
+  permissionBubbleForcedId = null;
+  updatePermissionBubble();
+}
+
+function openPermissionBubble(): void {
+  const head = currentPermissionHead();
+  if (!head) return;
+  permissionBubbleForcedId = head.id;
+  updatePermissionBubble();
+}
+
+function releasePermissionInputGuard(): void {
+  if (!permissionInputGuard) return;
+  const { contents, keyHandler, pointerHandler } = permissionInputGuard;
+  permissionInputGuard = null;
+  if (contents.isDestroyed()) return;
+  contents.removeListener('before-input-event', keyHandler);
+  contents.removeListener('input-event', pointerHandler);
+}
+
+function attachPermissionInputGuard(contents: WebContents | null): void {
+  releasePermissionInputGuard();
+  if (!contents || contents.isDestroyed()) return;
+  const keyHandler = (event: ElectronEvent, input: ElectronInput) => {
+    if (permissionInputAction(input) !== 'dismiss-and-prevent') return;
+    event.preventDefault();
+    dismissPermissionBubble();
+  };
+  const pointerHandler = (_event: ElectronEvent, input: ElectronInputEvent) => {
+    if (permissionInputAction(input) === 'dismiss') dismissPermissionBubble();
+  };
+  permissionInputGuard = { contents, keyHandler, pointerHandler };
+  contents.on('before-input-event', keyHandler);
+  contents.on('input-event', pointerHandler);
+}
+
+function configurePermissionBubbleView(view: WebContentsView): void {
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event, url) => {
+    if (url.startsWith(`file://${UI_DIR}`)) return;
+    const dev = uiDevServerUrl();
+    if (dev && url.startsWith(dev)) return;
+    event.preventDefault();
+  });
+}
+
+function ensurePermissionBubbleView(): WebContentsView | null {
+  if (!win) return null;
+  if (permissionBubbleView && !permissionBubbleView.webContents.isDestroyed()) {
+    return permissionBubbleView;
   }
+
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: 'persist:ui',
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webviewTag: false,
+    },
+  });
+  configurePermissionBubbleView(view);
+  view.setBackgroundColor('#00000000');
+  permissionBubbleView = view;
+  permissionBubbleAttached = false;
+  permissionBubbleReady = false;
+  view.webContents.on('did-finish-load', () => {
+    permissionBubbleReady = true;
+    if (!permissionBubbleAttached || !permissionBubbleCurrentState) return;
+    view.webContents.send(EVENTS.permissionBubbleState, permissionBubbleCurrentState);
+  });
+  void loadUiPage(view.webContents, PERMISSION_BUBBLE_PAGE).catch((error) => {
+    console.warn('[permission-bubble] failed to load:', redactText(String(error)));
+    if (permissionBubbleView === view) permissionBubbleView = null;
+    permissionBubbleAttached = false;
+    permissionBubbleReady = false;
+    try {
+      win?.contentView.removeChildView(view);
+    } catch {
+      // View was not attached.
+    }
+    try {
+      view.webContents.close();
+    } catch {
+      // Already destroyed.
+    }
+  });
+  return view;
+}
+
+function permissionBubbleBounds(): { x: number; y: number; width: number; height: number } | null {
+  if (!win || !permissionBubbleAnchor) return null;
+  const [width, height] = win.getContentSize();
+  return computePermissionBubbleRect(permissionBubbleAnchor, permissionBubbleHeight, {
+    width,
+    height,
+  });
+}
+
+function positionPermissionBubble(): void {
+  if (!permissionBubbleView) return;
+  const bounds = permissionBubbleBounds();
+  if (!bounds) return;
+  const current = permissionBubbleView.getBounds();
+  if (
+    current.x !== bounds.x ||
+    current.y !== bounds.y ||
+    current.width !== bounds.width ||
+    current.height !== bounds.height
+  ) {
+    permissionBubbleView.setBounds(bounds);
+  }
+}
+
+function showPermissionBubble(): boolean {
+  if (!win) return false;
+  const view = ensurePermissionBubbleView();
+  if (!view) return false;
+  if (!permissionBubbleBounds()) return false;
+  if (!permissionBubbleAttached) {
+    win.contentView.addChildView(view);
+    permissionBubbleAttached = true;
+  }
+  positionPermissionBubble();
+  const children = win.contentView.children;
+  if (children[children.length - 1] !== view) win.contentView.addChildView(view);
+  view.setVisible(true);
+  return true;
+}
+
+function hidePermissionBubble(): void {
+  if (permissionBubbleView && !permissionBubbleView.webContents.isDestroyed()) {
+    permissionBubbleView.setVisible(false);
+  }
+  releasePermissionInputGuard();
+}
+
+function updatePermissionBubble(): void {
+  const decision = resolvePermissionBubbleView({
+    isHome: activeSection === 'home',
+    activeTabId: activeTab()?.id ?? null,
+    requests: aggregatePermissionRequests(),
+    dismissedRequestId: permissionBubbleDismissedId,
+    forcedRequestId: permissionBubbleForcedId,
+    addressFocused: permissionAddressFocused,
+    chromePopoverOpen,
+    confirmOpen: pendingConfirmations.size > 0,
+  });
+
+  if (!decision.visible || !decision.request) {
+    permissionBubbleStateKey = '';
+    permissionBubbleCurrentState = null;
+    hidePermissionBubble();
+    return;
+  }
+
+  const key = `${decision.request.id}|${decision.pending}`;
+  const state: PermissionBubbleState = { request: decision.request, pending: decision.pending };
+  permissionBubbleCurrentState = state;
+  if (key !== permissionBubbleStateKey) {
+    permissionBubbleStateKey = key;
+    if (permissionBubbleReady && permissionBubbleView) {
+      permissionBubbleView.webContents.send(EVENTS.permissionBubbleState, state);
+    }
+  }
+  if (!showPermissionBubble()) {
+    permissionBubbleStateKey = '';
+    return;
+  }
+  attachPermissionInputGuard(activeTab()?.view.webContents ?? null);
+}
+
+function tabIdForContents(contents: WebContents): string | null {
+  for (const runtime of tabRuntime.values()) {
+    if (runtime.view.webContents === contents) return runtime.id;
+  }
+  return null;
+}
+
+/** Denies a closing or navigating tab's pending permission requests. */
+function resolveTabPermissions(tabId: string, partition: string): void {
+  permissionQueues.get(partition)?.resolveTab(tabId);
 }
 
 function permissionQueueFor(partition: string): PermissionQueue {
@@ -1793,7 +2013,8 @@ function permissionQueueFor(partition: string): PermissionQueue {
 
   const queue = new PermissionQueue({
     store,
-    emit: (snapshot) => emitPermissionSnapshot(snapshot),
+    emit: (snapshot) => emitPermissionSnapshot(partition, snapshot),
+    tabIdFor: tabIdForContents,
   });
   permissionQueues.set(partition, queue);
   return queue;
@@ -1804,6 +2025,8 @@ function disposePermissionQueue(partition: string): void {
   if (!queue) return;
   queue.dispose();
   permissionQueues.delete(partition);
+  permissionRequestsByPartition.delete(partition);
+  publishPermissionQueue();
 }
 
 function requestConfirmation(
@@ -1819,6 +2042,7 @@ function requestConfirmation(
     pendingConfirmations.set(id, { resolve, timer });
     const request: ConfirmRequestState = { id, title, message, confirmLabel, denyLabel };
     bringChromeToFront();
+    updatePermissionBubble();
     chromeView?.webContents.send(EVENTS.confirmRequest, request);
   });
 }
@@ -1830,9 +2054,10 @@ function resolveConfirmation(id: string, allowed: boolean): boolean {
   pendingConfirmations.delete(id);
   pending.resolve(allowed);
   chromeView?.webContents.send(EVENTS.confirmResolved, { id, allowed });
-  if (!permissionPromptActive() && pendingConfirmations.size === 0) {
+  if (pendingConfirmations.size === 0) {
     attachActiveContent(false);
   }
+  updatePermissionBubble();
   return true;
 }
 
@@ -2164,6 +2389,7 @@ function layout(): void {
     positionOmniboxOverlay();
     raiseOmniboxOverlay();
   }
+  updatePermissionBubble();
 }
 
 function isViewAttached(view: View): boolean {
@@ -2182,6 +2408,7 @@ function contentOverlays(): View[] {
   if (chat) overlays.push(chat);
   if (captureViewAttached && captureView) overlays.push(captureView);
   if (omniboxViewAttached && omniboxView) overlays.push(omniboxView);
+  if (permissionBubbleAttached && permissionBubbleView) overlays.push(permissionBubbleView);
   return overlays;
 }
 
@@ -2210,7 +2437,7 @@ function contentViewForActiveDestination(): WebContentsView | null {
 
 function attachActiveContent(focus = true): void {
   if (!win) return;
-  if (!chromePopoverOpen && !permissionPromptActive() && pendingConfirmations.size === 0) {
+  if (!chromePopoverOpen && pendingConfirmations.size === 0) {
     lowerChromeBelowContent();
   }
   const target = contentViewForActiveDestination();
@@ -2684,6 +2911,7 @@ function wireContentEvents(tab: TabRuntime): void {
 
   contents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return;
+    resolveTabPermissions(tab.id, tab.partition);
     tab.pendingUrl = url;
     publishTabs();
   });
@@ -3122,6 +3350,7 @@ async function closeTab(
 
   const wasActive = isActiveTab(tab);
   await captureManager?.dispose(tabId);
+  resolveTabPermissions(tabId, tab.partition);
 
   if (tabModel.pageCount() === 1) {
     const replacement = await createPageTab(null, 'user');
@@ -3287,6 +3516,9 @@ function registerIpc(): void {
 
   const isOmniboxSender = (event: IpcMainInvokeEvent): boolean =>
     event.sender === chromeView?.webContents || event.sender === omniboxView?.webContents;
+
+  const isPermissionBubbleSender = (event: IpcMainInvokeEvent): boolean =>
+    event.sender === permissionBubbleView?.webContents;
 
   const readOmniboxRect = (raw: unknown): OmniboxRect | null => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -3700,9 +3932,10 @@ function registerIpc(): void {
     chromePopoverOpen = raw;
     if (raw) {
       bringChromeToFront();
-    } else if (!permissionPromptActive() && pendingConfirmations.size === 0) {
+    } else if (pendingConfirmations.size === 0) {
       attachActiveContent(false);
     }
+    updatePermissionBubble();
     return { ok: true };
   });
 
@@ -3817,7 +4050,9 @@ function registerIpc(): void {
   ipcMain.handle(IPC.tabContextMenu, tabIdentityIpc.contextMenu);
 
   ipcMain.handle(IPC.permissionRespond, (event, raw: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    if (!isTrusted(event) && !isPermissionBubbleSender(event)) {
+      return { ok: false, error: 'untrusted' };
+    }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return { ok: false, error: 'invalid-input' };
     }
@@ -3830,6 +4065,55 @@ function registerIpc(): void {
       if (queue.respond(id, record.allowed)) return { ok: true };
     }
     return { ok: false, error: 'permission-not-found' };
+  });
+
+  ipcMain.handle(IPC.permissionBubbleOpen, (event) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    openPermissionBubble();
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.permissionBubbleDismiss, (event) => {
+    if (!isTrusted(event) && !isPermissionBubbleSender(event)) {
+      return { ok: false, error: 'untrusted' };
+    }
+    dismissPermissionBubble();
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.permissionBubbleAnchor, (event, raw: unknown) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    const rect = readOmniboxRect(raw);
+    if (!rect) return { ok: false, error: 'invalid-input' };
+    permissionBubbleAnchor = rect;
+    updatePermissionBubble();
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.permissionBubbleHeight, (event, raw: unknown) => {
+    if (!isPermissionBubbleSender(event)) return { ok: false, error: 'untrusted' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    const value = (raw as Record<string, unknown>).height;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    permissionBubbleHeight = Math.max(0, Math.min(1200, Math.round(value)));
+    if (permissionBubbleAttached) positionPermissionBubble();
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.permissionBubbleFocus, (event, raw: unknown) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    const focused = (raw as Record<string, unknown>).focused;
+    if (typeof focused !== 'boolean') return { ok: false, error: 'invalid-input' };
+    permissionAddressFocused = focused;
+    updatePermissionBubble();
+    return { ok: true };
   });
 
   ipcMain.handle(IPC.permissionDecisionsList, (event) => {
@@ -4796,9 +5080,10 @@ async function createWindow(): Promise<void> {
   chromeView.webContents.on('did-start-loading', () => {
     if (!chromePopoverOpen) return;
     chromePopoverOpen = false;
-    if (!permissionPromptActive() && pendingConfirmations.size === 0) {
+    if (pendingConfirmations.size === 0) {
       attachActiveContent(false);
     }
+    updatePermissionBubble();
   });
   wireRendererGone(chromeView.webContents, {
     process: 'renderer',

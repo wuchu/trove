@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Session } from 'electron';
+import type { Session, WebContents } from 'electron';
 import {
   ALLOWED_PERMISSIONS,
   createMemoryPermissionStore,
@@ -13,18 +13,17 @@ import type { PermissionQueueSnapshot } from '../src/ipc/contract';
 interface Harness {
   queue: PermissionQueue;
   snapshots: PermissionQueueSnapshot[];
-  answers: boolean[];
 }
 
-function harness(timeoutMs?: number): Harness {
+function harness(tabIdFor?: (contents: WebContents) => string | null): Harness {
   const store = createMemoryPermissionStore();
   const snapshots: PermissionQueueSnapshot[] = [];
   const queue = new PermissionQueue({
     store,
     emit: (snapshot) => snapshots.push(snapshot),
-    timeoutMs,
+    tabIdFor,
   });
-  return { queue, snapshots, answers: [] };
+  return { queue, snapshots };
 }
 
 describe('PermissionQueue', () => {
@@ -71,7 +70,7 @@ describe('PermissionQueue', () => {
     expect(snapshots).toHaveLength(0);
   });
 
-  it('keeps concurrent requests in FIFO order and exposes the pending count', () => {
+  it('keeps concurrent requests in FIFO order with their tab attribution', () => {
     const { queue, snapshots } = harness();
     const answers: Array<[string, boolean]> = [];
     queue.request(
@@ -79,6 +78,7 @@ describe('PermissionQueue', () => {
         origin: 'https://a.example',
         permission: 'notifications',
         requestingUrl: 'https://a.example/',
+        tabId: 'tab-a',
       },
       (allowed) => answers.push(['a', allowed])
     );
@@ -87,21 +87,22 @@ describe('PermissionQueue', () => {
         origin: 'https://b.example',
         permission: 'notifications',
         requestingUrl: 'https://b.example/',
+        tabId: 'tab-b',
       },
       (allowed) => answers.push(['b', allowed])
     );
 
     const last = snapshots.at(-1)!;
-    expect(last.current?.origin).toBe('https://a.example');
-    expect(last.pending).toBe(1);
+    expect(last.requests.map((request) => [request.origin, request.tabId])).toEqual([
+      ['https://a.example', 'tab-a'],
+      ['https://b.example', 'tab-b'],
+    ]);
 
-    expect(queue.respond(last.current!.id, true)).toBe(true);
+    expect(queue.respond(last.requests[0].id, true)).toBe(true);
     expect(answers).toEqual([['a', true]]);
-    const afterFirst = snapshots.at(-1)!;
-    expect(afterFirst.current?.origin).toBe('https://b.example');
-    expect(afterFirst.pending).toBe(0);
+    expect(snapshots.at(-1)?.requests).toHaveLength(1);
 
-    expect(queue.respond(afterFirst.current!.id, false)).toBe(true);
+    expect(queue.respond(snapshots.at(-1)!.requests[0].id, false)).toBe(true);
     expect(answers).toEqual([
       ['a', true],
       ['b', false],
@@ -117,6 +118,7 @@ describe('PermissionQueue', () => {
         origin: 'https://a.example',
         permission: 'notifications',
         requestingUrl: 'https://a.example/',
+        tabId: 'tab-a',
       },
       () => answers.push('a')
     );
@@ -125,38 +127,82 @@ describe('PermissionQueue', () => {
         origin: 'https://b.example',
         permission: 'notifications',
         requestingUrl: 'https://b.example/',
+        tabId: 'tab-a',
       },
       () => answers.push('b')
     );
     expect(queue.respond('permission-missing', true)).toBe(false);
     const snapshot = snapshots.at(-1)!;
-    expect(queue.respond(snapshot.current!.id, false)).toBe(true);
+    expect(queue.respond(snapshot.requests[0].id, false)).toBe(true);
     expect(answers).toEqual(['a']);
   });
 
-  it('denies a timed-out request without storing a decision and prompts again next time', () => {
+  it('does not resolve pending requests as time passes', () => {
     const store = createMemoryPermissionStore();
-    const snapshots: PermissionQueueSnapshot[] = [];
-    const queue = new PermissionQueue({ store, emit: (s) => snapshots.push(s), timeoutMs: 1000 });
+    const queue = new PermissionQueue({ store, emit: () => undefined });
     const answers: boolean[] = [];
     const input = {
       origin: 'https://a.example',
       permission: 'notifications',
       requestingUrl: 'https://a.example/',
+      tabId: 'tab-a',
     };
     queue.request(input, (allowed) => answers.push(allowed));
-    vi.advanceTimersByTime(1000);
-    expect(answers).toEqual([false]);
-    expect(store.get(input.origin, input.permission)).toBeUndefined();
-    expect(snapshots.at(-1)?.notice).toEqual({
-      origin: 'https://a.example',
-      permission: 'notifications',
-    });
-
-    const again: boolean[] = [];
-    queue.request(input, (allowed) => again.push(allowed));
-    expect(again).toEqual([]);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(answers).toEqual([]);
     expect(queue.isIdle()).toBe(false);
+    expect(store.get(input.origin, input.permission)).toBeUndefined();
+
+    queue.request(input, (allowed) => answers.push(allowed));
+    expect(queue.snapshot().requests).toHaveLength(2);
+  });
+
+  it('resolves a tab as denied without storing decisions', () => {
+    const store = createMemoryPermissionStore();
+    const snapshots: PermissionQueueSnapshot[] = [];
+    const queue = new PermissionQueue({ store, emit: (s) => snapshots.push(s) });
+    const answers: Array<[string, boolean]> = [];
+    queue.request(
+      {
+        origin: 'https://a.example',
+        permission: 'media',
+        requestingUrl: 'https://a.example/',
+        tabId: 'tab-a',
+      },
+      (allowed) => answers.push(['a', allowed])
+    );
+    queue.request(
+      {
+        origin: 'https://b.example',
+        permission: 'media',
+        requestingUrl: 'https://b.example/',
+        tabId: 'tab-b',
+      },
+      (allowed) => answers.push(['b', allowed])
+    );
+
+    expect(queue.resolveTab('tab-a')).toBe(1);
+    expect(answers).toEqual([['a', false]]);
+    expect(store.get('https://a.example', 'media')).toBeUndefined();
+    expect(snapshots.at(-1)?.requests.map((request) => request.tabId)).toEqual(['tab-b']);
+    expect(queue.resolveTab('tab-missing')).toBe(0);
+  });
+
+  it('denies every pending request on dispose', () => {
+    const { queue } = harness();
+    const answers: boolean[] = [];
+    queue.request(
+      {
+        origin: 'https://a.example',
+        permission: 'media',
+        requestingUrl: 'https://a.example/',
+        tabId: 'tab-a',
+      },
+      (allowed) => answers.push(allowed)
+    );
+    queue.dispose();
+    expect(answers).toEqual([false]);
+    expect(queue.isIdle()).toBe(true);
   });
 
   it('records user decisions in the store', () => {
@@ -164,20 +210,25 @@ describe('PermissionQueue', () => {
     const snapshots: PermissionQueueSnapshot[] = [];
     const queue = new PermissionQueue({ store, emit: (s) => snapshots.push(s) });
     queue.request(
-      { origin: 'https://a.example', permission: 'media', requestingUrl: 'https://a.example/' },
+      {
+        origin: 'https://a.example',
+        permission: 'media',
+        requestingUrl: 'https://a.example/',
+        tabId: 'tab-a',
+      },
       () => undefined
     );
-    queue.respond(snapshots.at(-1)!.current!.id, true);
+    queue.respond(snapshots.at(-1)!.requests[0].id, true);
     expect(store.get('https://a.example', 'media')).toBe(true);
     expect(store.list()).toHaveLength(1);
   });
 });
 
 describe('installSessionPermissionHandlers', () => {
-  it('queues unknown permissions and silently answers the allowlist on check', () => {
+  function register(queue: PermissionQueue) {
     let requestHandler:
       | ((
-          contents: { getURL(): string },
+          contents: { id: number; getURL(): string },
           permission: string,
           callback: (allowed: boolean) => void,
           details?: { requestingUrl?: string }
@@ -193,27 +244,47 @@ describe('installSessionPermissionHandlers', () => {
         checkHandler = handler;
       },
     } as unknown as Session;
+    installSessionPermissionHandlers(fakeSession, queue);
+    return { requestHandler: requestHandler!, checkHandler: checkHandler! };
+  }
 
+  it('queues unknown permissions and silently answers the allowlist on check', () => {
     const snapshots: PermissionQueueSnapshot[] = [];
     const queue = new PermissionQueue({
       store: createMemoryPermissionStore(),
       emit: (snapshot) => snapshots.push(snapshot),
     });
-    installSessionPermissionHandlers(fakeSession, queue);
+    const { requestHandler, checkHandler } = register(queue);
 
-    expect(requestHandler).not.toBeNull();
-    expect(checkHandler).not.toBeNull();
-    expect(checkHandler!({}, 'fullscreen', 'https://a.example')).toBe(true);
-    expect(checkHandler!({}, 'notifications', 'https://a.example')).toBe(false);
+    expect(checkHandler({}, 'fullscreen', 'https://a.example')).toBe(true);
+    expect(checkHandler({}, 'notifications', 'https://a.example')).toBe(false);
 
-    requestHandler!({ getURL: () => 'https://a.example/page' }, 'notifications', () => undefined, {
-      requestingUrl: 'https://a.example/embed',
-    });
-    expect(snapshots.at(-1)?.current).toMatchObject({
+    requestHandler(
+      { id: 7, getURL: () => 'https://a.example/page' },
+      'notifications',
+      () => undefined,
+      { requestingUrl: 'https://a.example/embed' }
+    );
+    expect(snapshots.at(-1)?.requests[0]).toMatchObject({
       origin: 'https://a.example',
       permission: 'notifications',
       requestingUrl: 'https://a.example/embed',
+      tabId: null,
     });
+  });
+
+  it('attributes requests through the tab resolver', () => {
+    const snapshots: PermissionQueueSnapshot[] = [];
+    const contents = { id: 42, getURL: () => 'https://a.example/page' };
+    const queue = new PermissionQueue({
+      store: createMemoryPermissionStore(),
+      emit: (snapshot) => snapshots.push(snapshot),
+      tabIdFor: (candidate) => (candidate.id === 42 ? 'tab-42' : null),
+    });
+    const { requestHandler } = register(queue);
+
+    requestHandler(contents, 'media', () => undefined);
+    expect(snapshots.at(-1)?.requests[0]?.tabId).toBe('tab-42');
   });
 });
 

@@ -103,6 +103,7 @@ The application SHALL let the user clear site data for the shared web identity a
 #### Scenario: Clear site data
 - **WHEN** the user requests clearing site data
 - **THEN** the application SHALL clear cookies, local storage, and IndexedDB for the shared web identity
+- **AND** it SHALL clear the stored site permission decisions for the active profile
 - **AND** it SHALL require an explicit confirmation
 
 #### Scenario: Diagnostics logging

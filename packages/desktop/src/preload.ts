@@ -50,6 +50,7 @@ import {
   type LibraryToolbarCommand,
   type LibraryToolbarState,
   type PermissionQueueSnapshot,
+  type PermissionBubbleState,
   type SitePermissionDecision,
   type ThemeStateInput,
   type ZoomState,
@@ -62,6 +63,7 @@ import {
   type OmniboxPreferenceResult,
   type OmniboxQueryInput,
   type OmniboxQueryResult,
+  type OmniboxRect,
   type OmniboxResults,
   type OmniboxSnapshotResult,
   type SearchEngineId,
@@ -127,6 +129,25 @@ export const api = {
     ipcRenderer.invoke(IPC.tabContextMenu, { tabId, x, y }) as Promise<TabActionResult>,
   permissionRespond: (id: string, allowed: boolean) =>
     ipcRenderer.invoke(IPC.permissionRespond, { id, allowed }) as Promise<{
+      ok: boolean;
+      error?: string;
+    }>,
+  permissionBubbleOpen: () =>
+    ipcRenderer.invoke(IPC.permissionBubbleOpen) as Promise<{ ok: boolean; error?: string }>,
+  permissionBubbleDismiss: () =>
+    ipcRenderer.invoke(IPC.permissionBubbleDismiss) as Promise<{ ok: boolean; error?: string }>,
+  permissionBubbleAnchor: (rect: OmniboxRect) =>
+    ipcRenderer.invoke(IPC.permissionBubbleAnchor, rect) as Promise<{
+      ok: boolean;
+      error?: string;
+    }>,
+  permissionBubbleSetHeight: (height: number) =>
+    ipcRenderer.invoke(IPC.permissionBubbleHeight, { height }) as Promise<{
+      ok: boolean;
+      error?: string;
+    }>,
+  permissionBubbleFocus: (focused: boolean) =>
+    ipcRenderer.invoke(IPC.permissionBubbleFocus, { focused }) as Promise<{
       ok: boolean;
       error?: string;
     }>,
@@ -366,6 +387,11 @@ export const api = {
     const listener = (_event: unknown, snapshot: PermissionQueueSnapshot) => callback(snapshot);
     ipcRenderer.on(EVENTS.permissionQueue, listener);
     return () => ipcRenderer.removeListener(EVENTS.permissionQueue, listener);
+  },
+  onPermissionBubbleState: (callback: (state: PermissionBubbleState | null) => void) => {
+    const listener = (_event: unknown, state: PermissionBubbleState | null) => callback(state);
+    ipcRenderer.on(EVENTS.permissionBubbleState, listener);
+    return () => ipcRenderer.removeListener(EVENTS.permissionBubbleState, listener);
   },
   onFindResult: (callback: (result: FindResultState) => void) => {
     const listener = (_event: unknown, result: FindResultState) => callback(result);

@@ -4,7 +4,7 @@
  * Virtualized Masonry grid using @virtuoso.dev/masonry.
  */
 
-import { memo, useRef, useEffect, type ReactNode } from 'react';
+import { memo, useMemo, useRef, useEffect, type ReactNode } from 'react';
 import { VirtuosoMasonry } from '@virtuoso.dev/masonry';
 import { useI18n } from '../../../i18n';
 import type { CombinedMediaItem } from '../hooks/useCombinedMedia';
@@ -29,34 +29,33 @@ interface VirtualMasonryGridProps {
 
 interface VirtuosoItemContentProps {
   data?: CombinedMediaItem;
-  item?: CombinedMediaItem;
   index?: number;
+  context?: GridItemContext;
+}
+
+/** Dynamic grid state, republished by VirtuosoMasonry whenever its identity changes. */
+interface GridItemContext {
+  selectionMode: boolean;
+  selectedHashes?: Set<string>;
+  onItemClick?: (item: CombinedMediaItem) => void;
+  onItemDelete?: (hash: string) => void;
+  onItemDeleteRequest?: (hash: string) => void;
+  onToggleSelect?: (hash: string) => void;
 }
 
 /**
  * Masonry Item Content Component for VirtuosoMasonry
  *
- * VirtuosoMasonry passes { data, index, context } to ItemContent
+ * VirtuosoMasonry publishes ItemContent once on mount, so this component must
+ * stay module-stable: every interactive value arrives through `context`, which
+ * the library republishes on change.
  */
 const MasonryItemContent = memo(function MasonryItemContent({
   data,
-  onItemClick,
-  onItemDelete,
-  onItemDeleteRequest,
-  selectionMode,
-  selected,
-  onToggleSelect,
-}: {
-  data?: CombinedMediaItem;
-  onItemClick?: (item: CombinedMediaItem) => void;
-  onItemDelete?: (hash: string) => void;
-  onItemDeleteRequest?: (hash: string) => void;
-  selectionMode?: boolean;
-  selected?: boolean;
-  onToggleSelect?: (hash: string) => void;
-}) {
-  if (!data?.hash) {
-    console.warn('[VirtualMasonryGrid] Skipping invalid masonry item:', data);
+  context,
+}: VirtuosoItemContentProps) {
+  if (!data?.hash || !context) {
+    if (!data?.hash) console.warn('[VirtualMasonryGrid] Skipping invalid masonry item:', data);
     return null;
   }
 
@@ -64,12 +63,12 @@ const MasonryItemContent = memo(function MasonryItemContent({
     <div className={styles.itemWrapper}>
       <MasonryItem
         item={data}
-        onClick={() => onItemClick?.(data)}
-        onDelete={onItemDelete}
-        onDeleteRequest={onItemDeleteRequest}
-        selectionMode={selectionMode}
-        selected={selected}
-        onToggleSelect={onToggleSelect}
+        onClick={() => context.onItemClick?.(data)}
+        onDelete={context.onItemDelete}
+        onDeleteRequest={context.onItemDeleteRequest}
+        selectionMode={context.selectionMode}
+        selected={Boolean(context.selectedHashes?.has(data.hash))}
+        onToggleSelect={context.onToggleSelect}
       />
     </div>
   );
@@ -128,6 +127,18 @@ const VirtualMasonryGrid = memo(function VirtualMasonryGrid({
 
   const isEmpty = items.length === 0 && !loading;
 
+  const itemContext = useMemo<GridItemContext>(
+    () => ({
+      selectionMode,
+      selectedHashes,
+      onItemClick,
+      onItemDelete,
+      onItemDeleteRequest,
+      onToggleSelect,
+    }),
+    [selectionMode, selectedHashes, onItemClick, onItemDelete, onItemDeleteRequest, onToggleSelect]
+  );
+
   return (
     <div ref={containerRef} className={styles.container}>
       {isEmpty ? (
@@ -147,25 +158,10 @@ const VirtualMasonryGrid = memo(function VirtualMasonryGrid({
             // realm.
             key={columnCount}
             data={items}
+            context={itemContext}
             columnCount={columnCount}
             useWindowScroll
-            ItemContent={(props: VirtuosoItemContentProps) => {
-              const item =
-                props.data ??
-                props.item ??
-                (typeof props.index === 'number' ? items[props.index] : undefined);
-              return (
-                <MasonryItemContent
-                  data={item}
-                  onItemClick={onItemClick}
-                  onItemDelete={onItemDelete}
-                  onItemDeleteRequest={onItemDeleteRequest}
-                  selectionMode={selectionMode}
-                  selected={Boolean(item?.hash && selectedHashes?.has(item.hash))}
-                  onToggleSelect={onToggleSelect}
-                />
-              );
-            }}
+            ItemContent={MasonryItemContent}
             initialItemCount={50}
           />
 

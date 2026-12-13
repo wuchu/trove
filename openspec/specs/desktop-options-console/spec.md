@@ -163,7 +163,7 @@ The console media library SHALL perform media management through the typed deskt
 
 The 设置 section SHALL organize its configuration surfaces into an in-section tab bar instead of a single scrolling card stack. The tab bar SHALL contain five tabs — 通用, AI, 捕获, 存储与数据, and 诊断 — and SHALL select 通用 by default. Each existing configuration surface SHALL appear in exactly one tab:
 
-- 通用: desktop controls (session, launch at login, search engine, history, backend) and appearance/theme.
+- 通用: desktop controls (session, launch at login, search engine, history, backend), the 站点权限 stored-permission card, and appearance/theme.
 - AI: an inner sub-tab bar described below; no AI card SHALL render outside it.
 - 捕获: video capture settings and advanced video capture settings.
 - 存储与数据: data/profile information, workspace summary, storage workspace path, and media index maintenance.
@@ -226,4 +226,11 @@ Both tab bars SHALL be in-section organization mechanisms and SHALL NOT replace 
 - **THEN** AI, 捕获, 存储与数据, and 诊断 tab contents SHALL NOT render or fetch
 - **AND** selecting a tab for the first time SHALL render its contents
 - **AND** unvisited AI sub-tabs SHALL NOT render or fetch until selected
+
+#### Scenario: Site permission card in 通用
+
+- **WHEN** the user views the 通用 tab
+- **THEN** the 站点权限 card SHALL list the stored decisions for the active profile with origin, permission, and decision
+- **AND** each entry SHALL offer a revoke action
+- **AND** the card SHALL offer a clear-all action
 

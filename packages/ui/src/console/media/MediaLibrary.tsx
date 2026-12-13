@@ -19,6 +19,7 @@ import {
   Spin,
   Typography,
   message,
+  notification,
   type InputRef,
 } from 'antd';
 import { CloseOutlined } from '@ant-design/icons';
@@ -34,6 +35,7 @@ import {
 import type { LibraryView, SourceDomainCount, VFSTagRecord } from '../types';
 import MediaDetail from './components/MediaDetail';
 import VirtualMasonryGrid from './components/VirtualMasonryGrid';
+import { restoreTrashedHashes } from './trash-undo';
 import {
   useCombinedMedia,
   useHistoricalImages,
@@ -559,33 +561,84 @@ export function MediaLibrary({ view = 'active', onViewChange }: MediaLibraryProp
     }
   }, [filteredMedia, selectedItem]);
 
+  const restoreTrashed = useCallback(
+    async (hashes: string[]) => {
+      const { restored, failed } = await restoreTrashedHashes(hashes, async (hash) => {
+        try {
+          const result = await sendMessage({ type: 'restoreFile', hash });
+          return rpcSucceeded(result);
+        } catch (error) {
+          console.error('[MediaLibrary] Undo restore failed:', hash, error);
+          return false;
+        }
+      });
+      refreshHistorical();
+      void loadTags();
+      void loadTrashStats();
+      if (failed.length === 0) {
+        message.success(t('library.undoRestored', { count: restored.length }));
+      } else if (restored.length === 0) {
+        message.error(t('library.undoFailed', { count: failed.length }));
+      } else {
+        message.warning(t('library.undoFailed', { count: failed.length }));
+      }
+    },
+    [sendMessage, refreshHistorical, loadTags, loadTrashStats, t]
+  );
+
+  const notifyTrashed = useCallback(
+    (hashes: string[], failedCount = 0) => {
+      if (hashes.length === 0) return;
+      const key = `trash-undo-${Date.now()}`;
+      notification.open({
+        key,
+        type: failedCount > 0 ? 'warning' : 'success',
+        title: t('library.trashedNotice', { count: hashes.length }),
+        description:
+          failedCount > 0 ? t('library.bulkTrashFailed', { count: failedCount }) : undefined,
+        duration: 5,
+        actions: (
+          <Button
+            type="link"
+            size="small"
+            onClick={() => {
+              notification.destroy(key);
+              void restoreTrashed(hashes);
+            }}
+          >
+            {t('common.undo')}
+          </Button>
+        ),
+      });
+    },
+    [restoreTrashed, t]
+  );
+
   const handleDelete = useCallback(
     async (hash: string) => {
       try {
-        await sendMessage({ type: 'trashFile', hash });
+        const result = await sendMessage({ type: 'trashFile', hash });
+        if (!rpcSucceeded(result)) {
+          message.error(t('library.trashFailed'));
+          return;
+        }
         if (selectedItem?.hash === hash) setSelectedItem(null);
         void loadTags();
         void loadTrashStats();
+        notifyTrashed([hash]);
       } catch (error) {
         console.error('[MediaLibrary] Failed to move item to trash:', error);
         message.error(t('library.trashFailed'));
       }
     },
-    [selectedItem, sendMessage, loadTags, loadTrashStats, t]
+    [selectedItem, sendMessage, loadTags, loadTrashStats, notifyTrashed, t]
   );
 
   const requestDelete = useCallback(
     (hash: string) => {
-      Modal.confirm({
-        title: t('library.trashTitle'),
-        content: t('library.trashContent'),
-        okText: t('library.trashOk'),
-        okType: 'danger',
-        cancelText: t('common.cancel'),
-        onOk: () => handleDelete(hash),
-      });
+      void handleDelete(hash);
     },
-    [handleDelete, t]
+    [handleDelete]
   );
 
   const handleRestore = useCallback(
@@ -724,33 +777,29 @@ export function MediaLibrary({ view = 'active', onViewChange }: MediaLibraryProp
 
   const handleBulkTrash = useCallback(() => {
     if (selectedItems.length === 0) return;
-    Modal.confirm({
-      title: t('library.bulkTrashTitle'),
-      content: t('library.bulkTrashContent', { count: selectedItems.length }),
-      okText: t('library.trashOk'),
-      okType: 'danger',
-      cancelText: t('common.cancel'),
-      onOk: async () => {
-        let failed = 0;
-        await mapLimit(selectedItems, 4, async (item) => {
-          try {
-            await sendMessage({ type: 'trashFile', hash: item.hash });
-          } catch (error) {
-            failed += 1;
-            console.error('[MediaLibrary] Batch trash failed:', item.hash, error);
-          }
-        });
-        setSelectedHashes(new Set());
-        void loadTags();
-        void loadTrashStats();
-        if (failed > 0) {
-          message.warning(t('library.bulkTrashFailed', { count: failed }));
-        } else {
-          message.success(t('library.bulkTrashed', { count: selectedItems.length }));
+    void (async () => {
+      const trashed: string[] = [];
+      let failed = 0;
+      await mapLimit(selectedItems, 4, async (item) => {
+        try {
+          const result = await sendMessage({ type: 'trashFile', hash: item.hash });
+          if (rpcSucceeded(result)) trashed.push(item.hash);
+          else failed += 1;
+        } catch (error) {
+          failed += 1;
+          console.error('[MediaLibrary] Batch trash failed:', item.hash, error);
         }
-      },
-    });
-  }, [selectedItems, sendMessage, loadTags, loadTrashStats, t]);
+      });
+      setSelectedHashes(new Set());
+      void loadTags();
+      void loadTrashStats();
+      if (trashed.length === 0) {
+        message.error(t('library.bulkTrashFailed', { count: failed }));
+        return;
+      }
+      notifyTrashed(trashed, failed);
+    })();
+  }, [selectedItems, sendMessage, loadTags, loadTrashStats, notifyTrashed, t]);
 
   const handleBulkRestore = useCallback(() => {
     if (selectedItems.length === 0) return;
@@ -1230,7 +1279,7 @@ export function MediaLibrary({ view = 'active', onViewChange }: MediaLibraryProp
                   disabled={!selectedHashes.size}
                   onClick={handleBulkTrash}
                 >
-                  {t('library.trashOk')}
+                  {t('library.trashAction')}
                 </Button>
                 <Button
                   size="small"

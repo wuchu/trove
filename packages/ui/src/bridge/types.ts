@@ -67,7 +67,9 @@ import type {
   PanelState,
   PanelStateResult,
   PageScanResult,
+  PermissionBubbleState,
   PermissionQueueSnapshot,
+  PermissionRequestState,
   SitePermissionDecision,
   SearchEngineId,
   SectionActionResult,
@@ -167,7 +169,9 @@ export type {
   PanelState,
   PanelStateResult,
   PageScanResult,
+  PermissionBubbleState,
   PermissionQueueSnapshot,
+  PermissionRequestState,
   SitePermissionDecision,
   SearchEngineId,
   SectionActionResult,
@@ -300,6 +304,11 @@ export interface DesktopApi {
   tabContextMenu(tabId: string, x: number, y: number): Promise<TabActionResult>;
 
   permissionRespond(id: string, allowed: boolean): Promise<IpcResult>;
+  permissionBubbleOpen(): Promise<IpcResult>;
+  permissionBubbleDismiss(): Promise<IpcResult>;
+  permissionBubbleAnchor(rect: OmniboxRect): Promise<IpcResult>;
+  permissionBubbleSetHeight(height: number): Promise<IpcResult>;
+  permissionBubbleFocus(focused: boolean): Promise<IpcResult>;
   permissionDecisionsList(): Promise<{
     ok: boolean;
     decisions?: SitePermissionDecision[];
@@ -413,6 +422,7 @@ export interface DesktopApi {
   onBackendEvent(callback: (event: BackendEvent) => void): () => void;
   onTabs(callback: (state: TabsState) => void): () => void;
   onPermissionQueue(callback: (snapshot: PermissionQueueSnapshot) => void): () => void;
+  onPermissionBubbleState(callback: (state: PermissionBubbleState | null) => void): () => void;
   onFindResult(callback: (result: FindResultState) => void): () => void;
   onFocusFind(callback: () => void): () => void;
   onZoom(callback: (zoom: ZoomState) => void): () => void;

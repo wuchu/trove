@@ -81,6 +81,7 @@ const panelListeners = new Set();
 const downloadListeners = new Set();
 const permissionRequestListeners = new Set();
 const permissionResolvedListeners = new Set();
+const permissionQueueListeners = new Set();
 const findResultListeners = new Set();
 const focusFindListeners = new Set();
 const zoomListeners = new Set();
@@ -570,6 +571,7 @@ const api = {
   },
   permissionRespond: async (id, allowed) => {
     for (const listener of permissionResolvedListeners) listener({ id, allowed });
+    for (const listener of permissionQueueListeners) listener({ requests: [] });
     return { ok: true };
   },
   onPermissionRequest: (callback) => {
@@ -580,14 +582,25 @@ const api = {
     permissionResolvedListeners.add(callback);
     return () => permissionResolvedListeners.delete(callback);
   },
+  onPermissionQueue: (callback) => {
+    permissionQueueListeners.add(callback);
+    return () => permissionQueueListeners.delete(callback);
+  },
+  permissionBubbleOpen: async () => ({ ok: true }),
+  permissionBubbleDismiss: async () => ({ ok: true }),
+  permissionBubbleAnchor: async () => ({ ok: true }),
+  permissionBubbleSetHeight: async () => ({ ok: true }),
+  permissionBubbleFocus: async () => ({ ok: true }),
   agentTestPermission: async () => {
     const request = {
       id: 'perm-1',
+      tabId: activeTabId,
       permission: 'media',
       origin: 'https://example.com',
       requestingUrl: 'https://example.com/',
     };
     for (const listener of permissionRequestListeners) listener(request);
+    for (const listener of permissionQueueListeners) listener({ requests: [request] });
     return { ok: true, request };
   },
   findStart: async () => ({ ok: true }),
@@ -604,6 +617,7 @@ const api = {
   },
   agentTestFind: async () => {
     for (const listener of focusFindListeners) listener();
+    await new Promise((resolve) => setTimeout(resolve, 50));
     for (const listener of findResultListeners) {
       listener({
         activeTabId,
@@ -846,6 +860,74 @@ const api = {
     notifyProvider();
     return { ok: true, provider };
   },
+  getGlass: async () => ({ active: false, backend: 'opaque', reason: 'mock', fullscreen: false }),
+  getWindowChrome: async () => ({ fullscreen: false, customTitlebar: true }),
+  toggleWindowZoom: async () => ({ ok: true }),
+  sectionGetState: async () => ({ activeSection: 'home', navCollapsed: false, sections: [] }),
+  sectionActivate: async () => ({ ok: true }),
+  navSetCollapsed: async () => ({ ok: true }),
+  setChromePopover: async () => ({ ok: true }),
+  setTheme: async () => ({ ok: true, resolved: 'dark' }),
+  appSetLanguage: async () => ({ ok: true }),
+  appGetHostLocale: async () => null,
+  appGetPanelState: async () => ({ ok: true }),
+  libraryToolbarGet: async () => ({
+    ready: false,
+    view: 'active',
+    total: 0,
+    trashCount: 0,
+    trashSize: 0,
+    vfsConnected: false,
+  }),
+  libraryToolbarPublish: async () => ({ ok: true }),
+  libraryToolbarCommand: async () => ({ ok: true }),
+  tabFavicon: async () => ({ ok: false, error: 'mock' }),
+  tabSetMuted: async () => ({ ok: true, state: tabsSnapshot() }),
+  tabContextMenu: async () => ({ ok: true }),
+  omniboxQuery: async () => ({ ok: true, query: '', suggestions: [] }),
+  omniboxSnapshot: async () => ({
+    ok: true,
+    query: '',
+    suggestions: [],
+    selectedIndex: -1,
+    visible: false,
+  }),
+  omniboxAccept: async () => ({ ok: true }),
+  omniboxHighlight: async () => ({ ok: true }),
+  omniboxClose: async () => ({ ok: true }),
+  omniboxRemoveHistory: async () => ({ ok: true }),
+  omniboxClearHistory: async () => ({ ok: true }),
+  omniboxSetSearchEngine: async () => ({ ok: true }),
+  automationsList: async () => ({ ok: true, tasks: [] }),
+  automationsCreate: async () => ({ ok: true, tasks: [] }),
+  automationsUpdate: async () => ({ ok: true, tasks: [] }),
+  automationsDelete: async () => ({ ok: true, tasks: [] }),
+  automationsRun: async () => ({ ok: false, error: 'mock' }),
+  toolsList: async () => ({ ok: true }),
+  toolsUpdate: async () => ({ ok: true }),
+  skillsList: async () => ({ ok: true }),
+  skillsUpdate: async () => ({ ok: true }),
+  skillsImport: async () => ({ ok: true }),
+  skillsRemove: async () => ({ ok: true }),
+  diagnosticsGetReport: async () => ({ ok: true }),
+  diagnosticsOpenLogs: async () => ({ ok: true }),
+  capturePreviewCandidate: async () => ({ ok: false, error: 'mock' }),
+  permissionDecisionsList: async () => ({ ok: true, decisions: [] }),
+  permissionDecisionsRevoke: async () => ({ ok: true, decisions: [] }),
+  permissionDecisionsClear: async () => ({ ok: true, decisions: [] }),
+  onSection: () => () => {},
+  onLibraryToolbar: () => () => {},
+  onLibraryToolbarCommand: () => () => {},
+  onWindowChrome: () => () => {},
+  onGlass: () => () => {},
+  onPermissionBubbleState: () => () => {},
+  onConfirmResolved: () => () => {},
+  onOmniboxResults: () => () => {},
+  onOmniboxHighlight: () => () => {},
+  onOmniboxClosed: () => () => {},
+  onAutomations: () => () => {},
+  onTools: () => () => {},
+  onSkills: () => () => {},
 };
 
 contextBridge.exposeInMainWorld('desktop', api);

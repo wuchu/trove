@@ -58,6 +58,7 @@ export default defineConfig(({ command }) => ({
         settings: path.resolve(rootDir, 'pages/desktop-settings.html'),
         capture: path.resolve(rootDir, 'pages/capture.html'),
         omnibox: path.resolve(rootDir, 'pages/omnibox.html'),
+        permissionBubble: path.resolve(rootDir, 'pages/permission-bubble.html'),
         start: path.resolve(rootDir, 'pages/static/start.html'),
         error: path.resolve(rootDir, 'pages/static/error.html'),
       },

@@ -107,6 +107,11 @@ export const IPC = {
   tabSetMuted: 'desktop:tab-set-muted',
   tabContextMenu: 'desktop:tab-context-menu',
   permissionRespond: 'desktop:permission-respond',
+  permissionBubbleOpen: 'desktop:permission-bubble-open',
+  permissionBubbleDismiss: 'desktop:permission-bubble-dismiss',
+  permissionBubbleAnchor: 'desktop:permission-bubble-anchor',
+  permissionBubbleHeight: 'desktop:permission-bubble-height',
+  permissionBubbleFocus: 'desktop:permission-bubble-focus',
   permissionDecisionsList: 'desktop:permission-decisions-list',
   permissionDecisionsRevoke: 'desktop:permission-decisions-revoke',
   permissionDecisionsClear: 'desktop:permission-decisions-clear',
@@ -189,6 +194,7 @@ export const EVENTS = {
   agentProvider: 'desktop:agent-provider',
   tabs: 'desktop:tabs',
   permissionQueue: 'desktop:permission-queue',
+  permissionBubbleState: 'desktop:permission-bubble-state',
   copilot: 'desktop:copilot',
   copilotDelta: 'desktop:copilot-delta',
   copilotThinkingDelta: 'desktop:copilot-thinking-delta',
@@ -311,15 +317,21 @@ export interface TabFaviconResult {
 
 export interface PermissionRequestState {
   id: string;
+  /** Page tab that requested the permission; null when no tracked tab owns it. */
+  tabId: string | null;
   permission: string;
   origin: string;
   requestingUrl: string;
 }
 
 export interface PermissionQueueSnapshot {
-  current: PermissionRequestState | null;
+  requests: PermissionRequestState[];
+}
+
+/** What the address-bar bubble shows; `pending` counts the same tab's later requests. */
+export interface PermissionBubbleState {
+  request: PermissionRequestState | null;
   pending: number;
-  notice: { origin: string; permission: string } | null;
 }
 
 export interface SitePermissionDecision {

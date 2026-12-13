@@ -1,7 +1,6 @@
-import type { Session } from 'electron';
+import type { Session, WebContents } from 'electron';
 import type { PermissionQueueSnapshot, SitePermissionDecision } from './ipc/contract';
 
-export const PERMISSION_TIMEOUT_MS = 30_000;
 export const MAX_SITE_PERMISSION_DECISIONS = 200;
 
 export const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -145,35 +144,44 @@ export function createMemoryPermissionStore(
 
 interface PendingPermission {
   id: string;
+  tabId: string | null;
   origin: string;
   permission: string;
   requestingUrl: string;
   callback: (allowed: boolean) => void;
-  timer: NodeJS.Timeout;
 }
 
 export interface PermissionQueueOptions {
   store: PermissionDecisionStore;
   emit: (snapshot: PermissionQueueSnapshot) => void;
-  timeoutMs?: number;
+  /** Maps the requesting web contents to its page tab, when one is tracked. */
+  tabIdFor?: (contents: WebContents) => string | null;
 }
 
 export class PermissionQueue {
   private readonly store: PermissionDecisionStore;
   private readonly emit: (snapshot: PermissionQueueSnapshot) => void;
-  private readonly timeoutMs: number;
+  private readonly tabIdFor: ((contents: WebContents) => string | null) | undefined;
   private pending: PendingPermission[] = [];
   private counter = 0;
-  private notice: PermissionQueueSnapshot['notice'] = null;
 
   constructor(options: PermissionQueueOptions) {
     this.store = options.store;
     this.emit = options.emit;
-    this.timeoutMs = options.timeoutMs ?? PERMISSION_TIMEOUT_MS;
+    this.tabIdFor = options.tabIdFor;
+  }
+
+  tabIdForContents(contents: WebContents): string | null {
+    return this.tabIdFor ? this.tabIdFor(contents) : null;
   }
 
   request(
-    input: { origin: string; permission: string; requestingUrl: string },
+    input: {
+      origin: string;
+      permission: string;
+      requestingUrl: string;
+      tabId?: string | null;
+    },
     callback: (allowed: boolean) => void
   ): void {
     if (ALLOWED_PERMISSIONS.has(input.permission)) {
@@ -186,9 +194,14 @@ export class PermissionQueue {
       return;
     }
     const id = `permission-${++this.counter}`;
-    const timer = setTimeout(() => this.expire(id), this.timeoutMs);
-    this.pending.push({ id, ...input, callback, timer });
-    this.notice = null;
+    this.pending.push({
+      id,
+      tabId: input.tabId ?? null,
+      origin: input.origin,
+      permission: input.permission,
+      requestingUrl: input.requestingUrl,
+      callback,
+    });
     this.publish();
   }
 
@@ -196,12 +209,20 @@ export class PermissionQueue {
     const index = this.pending.findIndex((entry) => entry.id === id);
     if (index === -1) return false;
     const [entry] = this.pending.splice(index, 1);
-    clearTimeout(entry.timer);
     this.store.set(entry.origin, entry.permission, allowed);
-    this.notice = null;
     entry.callback(allowed);
     this.publish();
     return true;
+  }
+
+  /** Resolves a closing or navigating tab's pending requests as denied, without a decision. */
+  resolveTab(tabId: string): number {
+    const resolved = this.pending.filter((entry) => entry.tabId === tabId);
+    if (resolved.length === 0) return 0;
+    this.pending = this.pending.filter((entry) => entry.tabId !== tabId);
+    for (const entry of resolved) entry.callback(false);
+    this.publish();
+    return resolved.length;
   }
 
   isIdle(): boolean {
@@ -209,37 +230,22 @@ export class PermissionQueue {
   }
 
   snapshot(): PermissionQueueSnapshot {
-    const head = this.pending[0];
     return {
-      current: head
-        ? {
-            id: head.id,
-            origin: head.origin,
-            permission: head.permission,
-            requestingUrl: head.requestingUrl,
-          }
-        : null,
-      pending: Math.max(0, this.pending.length - 1),
-      notice: this.notice,
+      requests: this.pending.map((entry) => ({
+        id: entry.id,
+        tabId: entry.tabId,
+        origin: entry.origin,
+        permission: entry.permission,
+        requestingUrl: entry.requestingUrl,
+      })),
     };
   }
 
   dispose(): void {
     for (const entry of this.pending) {
-      clearTimeout(entry.timer);
       entry.callback(false);
     }
     this.pending = [];
-    this.notice = null;
-  }
-
-  private expire(id: string): void {
-    const index = this.pending.findIndex((entry) => entry.id === id);
-    if (index === -1) return;
-    const [entry] = this.pending.splice(index, 1);
-    entry.callback(false);
-    this.notice = { origin: entry.origin, permission: entry.permission };
-    this.publish();
   }
 
   private publish(): void {
@@ -258,6 +264,7 @@ export function installSessionPermissionHandlers(target: Session, queue: Permiss
         origin: permissionOriginOf(requestingUrl),
         permission,
         requestingUrl,
+        tabId: queue.tabIdForContents(webContents),
       },
       callback
     );

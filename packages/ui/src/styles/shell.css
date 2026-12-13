@@ -449,6 +449,17 @@ button:disabled {
   border-color: var(--border-secondary);
 }
 
+.address-field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.address-field.has-permission #address {
+  padding-right: 58px;
+}
+
 #address {
   flex: 1;
   height: 32px;
@@ -463,6 +474,28 @@ button:disabled {
 #address:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.permission-badge {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.permission-badge:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .find-bar {

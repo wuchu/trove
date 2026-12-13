@@ -11,10 +11,14 @@ import {
   computeCapturePanel,
   computeLayout,
   computeOmniboxOverlayRect,
+  computePermissionBubbleRect,
   resolveChatDock,
   OMNIBOX_MAX_ROWS,
   OMNIBOX_PANEL_PADDING,
   OMNIBOX_ROW_HEIGHT,
+  PERMISSION_BUBBLE_GAP,
+  PERMISSION_BUBBLE_MAX_WIDTH,
+  PERMISSION_BUBBLE_MIN_WIDTH,
 } from '../src/window/layout';
 
 describe('computeLayout', () => {
@@ -319,5 +323,54 @@ describe('computeOmniboxOverlayRect', () => {
       height: 860,
     });
     expect(rect.height).toBe(OMNIBOX_PANEL_PADDING);
+  });
+});
+
+describe('computePermissionBubbleRect', () => {
+  it('anchors below the address field with a small gap', () => {
+    const rect = computePermissionBubbleRect({ x: 120, y: 44, width: 380, height: 36 }, 148, {
+      width: 1280,
+      height: 860,
+    });
+    expect(rect).toEqual({ x: 120, y: 44 + 36 + PERMISSION_BUBBLE_GAP, width: 380, height: 148 });
+  });
+
+  it('keeps the width between the fixed bounds', () => {
+    const narrow = computePermissionBubbleRect({ x: 100, y: 44, width: 200, height: 36 }, 140, {
+      width: 1280,
+      height: 860,
+    });
+    const wide = computePermissionBubbleRect({ x: 100, y: 44, width: 900, height: 36 }, 140, {
+      width: 1280,
+      height: 860,
+    });
+    expect(narrow.width).toBe(PERMISSION_BUBBLE_MIN_WIDTH);
+    expect(wide.width).toBe(PERMISSION_BUBBLE_MAX_WIDTH);
+  });
+
+  it('clamps the bubble inside the right edge', () => {
+    const rect = computePermissionBubbleRect({ x: 1200, y: 44, width: 380, height: 36 }, 140, {
+      width: 1280,
+      height: 860,
+    });
+    expect(rect.x).toBe(1280 - 380);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(1280);
+  });
+
+  it('clamps the measured height to the remaining window', () => {
+    const rect = computePermissionBubbleRect({ x: 120, y: 700, width: 380, height: 36 }, 400, {
+      width: 1280,
+      height: 800,
+    });
+    expect(rect.y).toBe(700 + 36 + PERMISSION_BUBBLE_GAP);
+    expect(rect.height).toBe(800 - rect.y);
+  });
+
+  it('returns a zero-height rectangle for zero content', () => {
+    const rect = computePermissionBubbleRect({ x: 120, y: 44, width: 380, height: 36 }, 0, {
+      width: 1280,
+      height: 860,
+    });
+    expect(rect.height).toBe(0);
   });
 });

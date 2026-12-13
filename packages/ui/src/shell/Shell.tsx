@@ -10,8 +10,10 @@ import {
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
+  BellOutlined,
   CloseOutlined,
   DownOutlined,
+  EnvironmentOutlined,
   HomeOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -19,12 +21,14 @@ import {
   MoreOutlined,
   PictureOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   ScheduleOutlined,
   SearchOutlined,
   SettingOutlined,
   StopOutlined,
   TagsOutlined,
   UpOutlined,
+  VideoCameraOutlined,
   ZoomInOutlined,
   ZoomOutOutlined,
 } from '@ant-design/icons';
@@ -39,6 +43,7 @@ import type {
   OmniboxSuggestion,
   PanelState,
   PermissionQueueSnapshot,
+  PermissionRequestState,
   SectionState,
   TabsState,
   ZoomState,
@@ -74,19 +79,12 @@ const NAV_ITEMS: Array<{ id: string; icon: ReactNode; labelKey: MessageKey }> = 
   { id: 'settings', icon: <SettingOutlined aria-hidden="true" />, labelKey: 'nav.settings' },
 ];
 
-const PERMISSION_LABELS: Record<string, MessageKey> = {
-  media: 'permission.media',
-  geolocation: 'permission.geolocation',
-  notifications: 'permission.notifications',
-  'clipboard-read': 'permission.clipboardRead',
-  'clipboard-sanitized-write': 'permission.clipboardWrite',
-  fullscreen: 'permission.fullscreen',
-  'display-capture': 'permission.displayCapture',
-  'media-key-system': 'permission.mediaKeySystem',
-  pointerLock: 'permission.pointerLock',
-  midi: 'permission.midi',
-  openExternal: 'permission.openExternal',
-};
+function permissionBadgeIcon(permission: string | undefined): ReactNode {
+  if (permission === 'media') return <VideoCameraOutlined aria-hidden="true" />;
+  if (permission === 'notifications') return <BellOutlined aria-hidden="true" />;
+  if (permission === 'geolocation') return <EnvironmentOutlined aria-hidden="true" />;
+  return <SafetyCertificateOutlined aria-hidden="true" />;
+}
 
 const INITIAL_SECTION: SectionState = {
   activeSection: 'home',
@@ -124,11 +122,7 @@ export function Shell() {
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findCount, setFindCount] = useState('');
-  const [permissionQueue, setPermissionQueue] = useState<PermissionQueueSnapshot | null>(null);
-  const [permissionNotice, setPermissionNotice] = useState<{
-    origin: string;
-    permission: string;
-  } | null>(null);
+  const [permissionRequests, setPermissionRequests] = useState<PermissionRequestState[]>([]);
   const [confirm, setConfirm] = useState<ConfirmRequestState | null>(null);
   const [dataProfile, setDataProfile] = useState<string | null>(null);
   const [backendState, setBackendState] = useState<BackendState | null>(null);
@@ -222,21 +216,9 @@ export function Shell() {
   useDesktopEvent(api.onPanels, applyPanelState);
   useDesktopEvent(api.onSection, applySectionState);
   useDesktopEvent(api.onLibraryToolbar, setLibraryToolbar);
-  useDesktopEvent(api.onPermissionQueue, (snapshot) => {
+  useDesktopEvent(api.onPermissionQueue, (snapshot: PermissionQueueSnapshot) => {
     if (!snapshot) return;
-    setPermissionQueue(snapshot.current ? snapshot : null);
-    setPermissionNotice(snapshot.notice ?? null);
-    if (snapshot.notice && !snapshot.current) {
-      setShellError(
-        t('shell.permissionTimedOut', {
-          origin: snapshot.notice.origin,
-          name: PERMISSION_LABELS[snapshot.notice.permission]
-            ? t(PERMISSION_LABELS[snapshot.notice.permission]!)
-            : snapshot.notice.permission,
-        })
-      );
-    }
-    if (snapshot.current) setConfirm(null);
+    setPermissionRequests(Array.isArray(snapshot.requests) ? snapshot.requests : []);
   });
   useDesktopEvent(api.onConfirmRequest, (request) => {
     if (!request?.id) return;
@@ -574,30 +556,53 @@ export function Shell() {
 
   const capturingActiveTab = tabs.tabs.some((tab) => tab.active && tab.capturing);
   const capturingCount = tabs.tabs.filter((tab) => tab.capturing).length;
+  const activePermissionRequests = tabs.activeTabId
+    ? permissionRequests.filter((request) => request.tabId === tabs.activeTabId)
+    : [];
+  const permissionBadgeCount = activePermissionRequests.length;
+
+  useEffect(() => {
+    void api.permissionBubbleFocus(addressFocused).catch(() => undefined);
+  }, [addressFocused]);
+
+  useEffect(() => {
+    if (permissionBadgeCount === 0) return;
+    const report = () => {
+      const rect = currentAddressRect();
+      if (rect) void api.permissionBubbleAnchor(rect).catch(() => undefined);
+    };
+    report();
+    const element = addressRef.current;
+    const observer =
+      typeof ResizeObserver !== 'undefined' && element ? new ResizeObserver(report) : null;
+    if (observer && element) observer.observe(element);
+    window.addEventListener('resize', report);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', report);
+    };
+  }, [permissionBadgeCount]);
 
   const respond = useCallback(
     async (allowed: boolean) => {
-      const request = confirm ?? permissionQueue?.current ?? null;
-      if (!request) return;
+      if (!confirm) return;
+      const request = confirm;
       setConfirm(null);
-      setPermissionQueue(null);
       try {
-        const result = confirm
-          ? await api.confirmRespond(request.id, allowed)
-          : await api.permissionRespond(request.id, allowed);
+        const result = await api.confirmRespond(request.id, allowed);
         if (!result?.ok) setShellError(result?.error || t('shell.responseFailed'));
       } catch (err) {
         setShellError(errorText(err));
       }
     },
-    [confirm, permissionQueue, t]
+    [confirm, t]
   );
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       if (document.activeElement === addressRef.current) return;
-      if (confirm || permissionQueue?.current) {
+      if (confirm) {
         event.preventDefault();
         void respond(false);
         return;
@@ -609,7 +614,7 @@ export function Shell() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeFindBar, confirm, findOpen, permissionQueue, respond]);
+  }, [closeFindBar, confirm, findOpen, respond]);
 
   const isHome = section.activeSection === 'home';
   const errorMessage = shellError || nav?.error || '';
@@ -932,40 +937,7 @@ export function Shell() {
         allow: confirm.confirmLabel || t('shell.allow'),
         deny: confirm.denyLabel || t('shell.deny'),
       }
-    : permissionQueue?.current
-      ? {
-          title: t('shell.permissionRequest'),
-          body: [
-            t('shell.permissionOrigin', {
-              origin: permissionQueue.current.origin || t('shell.unknownOrigin'),
-            }),
-            t('shell.permissionName', {
-              name: PERMISSION_LABELS[permissionQueue.current.permission]
-                ? t(PERMISSION_LABELS[permissionQueue.current.permission]!)
-                : permissionQueue.current.permission,
-            }),
-            permissionQueue.current.requestingUrl &&
-            permissionQueue.current.requestingUrl !== permissionQueue.current.origin
-              ? t('shell.permissionPage', { url: permissionQueue.current.requestingUrl })
-              : '',
-            permissionQueue.pending > 0
-              ? t('shell.permissionPending', { count: permissionQueue.pending })
-              : '',
-            permissionNotice
-              ? t('shell.permissionTimedOut', {
-                  origin: permissionNotice.origin,
-                  name: PERMISSION_LABELS[permissionNotice.permission]
-                    ? t(PERMISSION_LABELS[permissionNotice.permission]!)
-                    : permissionNotice.permission,
-                })
-              : '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
-          allow: t('shell.allow'),
-          deny: t('shell.deny'),
-        }
-      : null;
+    : null;
 
   return (
     <>
@@ -1149,31 +1121,48 @@ export function Shell() {
               )}
             </button>
           </div>
-          <input
-            id="address"
-            ref={addressRef}
-            spellCheck={false}
-            autoComplete="off"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={suggestions.length > 0}
-            aria-controls="omnibox-overlay"
-            placeholder={t('shell.addressPlaceholder')}
-            value={address}
-            onChange={(event) =>
-              changeAddress(
-                event.target.value,
-                (event.nativeEvent as InputEvent).isComposing === true
-              )
-            }
-            onCompositionEnd={(event) => {
-              inlineSuppressed.current = false;
-              runOmniboxQuery(event.currentTarget.value);
-            }}
-            onFocus={onAddressFocus}
-            onBlur={onAddressBlur}
-            onKeyDown={onAddressKeyDown}
-          />
+          <div
+            className={permissionBadgeCount > 0 ? 'address-field has-permission' : 'address-field'}
+          >
+            <input
+              id="address"
+              ref={addressRef}
+              spellCheck={false}
+              autoComplete="off"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggestions.length > 0}
+              aria-controls="omnibox-overlay"
+              placeholder={t('shell.addressPlaceholder')}
+              value={address}
+              onChange={(event) =>
+                changeAddress(
+                  event.target.value,
+                  (event.nativeEvent as InputEvent).isComposing === true
+                )
+              }
+              onCompositionEnd={(event) => {
+                inlineSuppressed.current = false;
+                runOmniboxQuery(event.currentTarget.value);
+              }}
+              onFocus={onAddressFocus}
+              onBlur={onAddressBlur}
+              onKeyDown={onAddressKeyDown}
+            />
+            {permissionBadgeCount > 0 && (
+              <button
+                id="permission-badge"
+                type="button"
+                className="permission-badge"
+                title={t('shell.permissionBadgeAria', { count: permissionBadgeCount })}
+                aria-label={t('shell.permissionBadgeAria', { count: permissionBadgeCount })}
+                onClick={() => void api.permissionBubbleOpen()}
+              >
+                {permissionBadgeIcon(activePermissionRequests[0]?.permission)}
+                <span className="permission-badge-count">{permissionBadgeCount}</span>
+              </button>
+            )}
+          </div>
           {findOpen && (
             <div id="find-bar" className="find-bar">
               <input

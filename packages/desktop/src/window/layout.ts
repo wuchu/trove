@@ -35,6 +35,9 @@ export const CAPTURE_WIDTH = 320;
 export const OMNIBOX_ROW_HEIGHT = 36;
 export const OMNIBOX_PANEL_PADDING = 8;
 export const OMNIBOX_MAX_ROWS = 8;
+export const PERMISSION_BUBBLE_GAP = 4;
+export const PERMISSION_BUBBLE_MIN_WIDTH = 320;
+export const PERMISSION_BUBBLE_MAX_WIDTH = 420;
 /** Space required to the right of the main window before the chat docks. */
 const CHAT_DOCK_THRESHOLD = 380;
 
@@ -156,6 +159,25 @@ export function computeOmniboxOverlayRect(input: Rect, rows: number, size: Windo
   const desired = rowCount * OMNIBOX_ROW_HEIGHT + OMNIBOX_PANEL_PADDING;
   const height = Math.max(0, Math.min(desired, windowHeight - y));
   return { x, y, width, height };
+}
+
+/**
+ * Position the permission bubble just below the address field. Width follows the
+ * field within fixed bounds, and the measured content height is clamped to the
+ * remaining window.
+ */
+export function computePermissionBubbleRect(input: Rect, height: number, size: WindowSize): Rect {
+  const windowWidth = Math.max(0, Math.floor(size.width));
+  const windowHeight = Math.max(0, Math.floor(size.height));
+  const width = Math.min(
+    PERMISSION_BUBBLE_MAX_WIDTH,
+    Math.max(PERMISSION_BUBBLE_MIN_WIDTH, Math.round(input.width)),
+    windowWidth
+  );
+  const x = Math.min(Math.max(0, Math.round(input.x)), Math.max(0, windowWidth - width));
+  const y = Math.max(0, Math.round(input.y + input.height + PERMISSION_BUBBLE_GAP));
+  const clampedHeight = Math.max(0, Math.min(Math.round(height), windowHeight - y));
+  return { x, y, width, height: clampedHeight };
 }
 
 export function computeCapturePanel(size: WindowSize, options: LayoutOptions = {}): Rect | null {

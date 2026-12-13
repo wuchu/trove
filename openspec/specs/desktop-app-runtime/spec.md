@@ -18,7 +18,7 @@ The desktop application SHALL start its embedded backend and capture services au
 
 ### Requirement: Embedded backend lifecycle
 
-The application SHALL manage the backend process lifecycle, including startup, graceful shutdown, crash recovery, and avoiding orphaned listeners.
+The application SHALL manage the backend process lifecycle, including startup, graceful shutdown, crash recovery, and avoiding orphaned listeners. Crash recovery SHALL be visible in the shell UI, not only inside the settings page.
 
 #### Scenario: Start the backend
 - **WHEN** the application starts
@@ -33,6 +33,11 @@ The application SHALL manage the backend process lifecycle, including startup, g
 - **WHEN** the backend exits unexpectedly
 - **THEN** the application SHALL surface the failure
 - **AND** it SHALL attempt a bounded restart
+
+#### Scenario: Backend crash is visible in the shell
+- **WHEN** the backend status becomes `restarting` or `unavailable` while the app is running
+- **THEN** the shell UI SHALL show a persistent notice that the backend crashed or is restarting, including the restart count
+- **AND** when the restart limit is reached the notice SHALL offer a manual restart action
 
 ### Requirement: Media protocol
 
@@ -135,12 +140,26 @@ The desktop application SHALL support an unsigned internal test package for pre-
 
 ### Requirement: Diagnostics
 
-The application SHALL provide user-visible diagnostics for backend health, capture failures, and agent failures.
+The application SHALL provide user-visible diagnostics for backend health, capture failures, and agent failures. The settings diagnostics section SHALL additionally expose environment identity, recent error records, and redacted export actions so a user can file a usable bug report.
 
 #### Scenario: Capture failure
 - **WHEN** a capture or agent operation fails
 - **THEN** the application SHALL surface a readable error in the UI
 - **AND** it SHALL write a diagnostic log without credentials
+
+#### Scenario: Diagnostics panel fields
+- **WHEN** the user opens settings → diagnostics
+- **THEN** the panel SHALL show the application version, Electron / Node / Chromium versions, the active data profile, the workspace path, and the backend state with restart count
+- **AND** it SHALL list the most recent error and crash records from the local logs
+
+#### Scenario: Copy diagnostics
+- **WHEN** the user activates "copy diagnostics"
+- **THEN** the application SHALL place a structured, redacted diagnostic summary on the clipboard covering the panel fields and recent error records
+- **AND** the summary SHALL NOT contain cookies, tokens, passwords, or media file contents
+
+#### Scenario: Open log directory
+- **WHEN** the user activates "open log directory"
+- **THEN** the system file manager SHALL open the active profile's log directory
 
 ### Requirement: Profile-scoped runtime identity and storage
 
@@ -149,7 +168,7 @@ The desktop application SHALL resolve its data profile before Electron becomes r
 Before `app.whenReady()`:
 
 - Electron `userData` SHALL be set to `<data-home>/<profile>/user-data`.
-- The application name SHALL identify the development build (for example `Capture Browser (Dev)`) in the development profile.
+- The application name SHALL identify the development build (for example `Trove (Development)`) in the development profile.
 - Backend ports SHALL be taken from the profile defaults (desktop production `18765`/`18766`, development `18775`/`18776`) or the existing environment overrides.
 
 The desktop host SHALL pass `BMR_PROFILE`, `BMR_HOME`, and the derived workspace expectation to the backend utility process. It SHALL verify the backend's reported profile in the connection handshake before treating the backend as ready, and SHALL refuse to send RPCs to a backend with a different profile.

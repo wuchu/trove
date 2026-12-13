@@ -55,6 +55,7 @@ import {
   isSearchEngineId,
   isVideoMode,
   normalizeNavigationUrl,
+  sanitizeCandidatePreviewInput,
   sanitizeCandidates,
   sanitizeLibraryToolbarCommand,
   sanitizeLibraryToolbarState,
@@ -100,6 +101,11 @@ import {
 } from './ipc/contract';
 import { isChatSenderTrusted } from './ipc/sender-gate';
 import { BrowserTabModel, canCloseTab } from './browser/tab-model';
+import { resolveTabTitle } from './browser/tab-title';
+import { ReopenStack } from './browser/reopen-stack';
+import { FaviconCache, pickFaviconCandidate } from './browser/favicon';
+import { createTabIdentityIpcHandlers } from './browser/tab-identity-ipc';
+import { fetchFaviconDataUrl } from './browser/favicon-fetch';
 import {
   isHttpUrl,
   isValidSearchTemplate,
@@ -132,6 +138,7 @@ import { CaptureManager } from './capture/capture-manager';
 import { FileCaptureSink, VfsCaptureSink } from './capture/sink';
 import { FfmpegMuxer } from './capture/mux';
 import { createLocalCaptureTarget } from './capture/local-target';
+import { candidatePreviewService } from './capture/preview';
 import type { CaptureTarget } from './capture/target';
 import { BackendManager } from './backend';
 import { AgentRunStore } from './agent/run-store';
@@ -608,6 +615,11 @@ interface TabRuntime {
   lastFailedUrl: string;
   lastUrl: string;
   recovering: boolean;
+  faviconUrl: string | null;
+  audible: boolean;
+  muted: boolean;
+  secure: boolean;
+  pendingUrl: string | null;
 }
 
 interface SectionViewRuntime {
@@ -629,6 +641,8 @@ let libraryToolbarState: LibraryToolbarState = {
 
 const tabModel = new BrowserTabModel();
 const tabRuntime = new Map<string, TabRuntime>();
+const faviconCache = new FaviconCache(fetchFaviconDataUrl);
+const reopenStack = new ReopenStack();
 let sessionReady = false;
 let sessionSaveTimer: NodeJS.Timeout | null = null;
 let rememberedWindowState: WindowState | null = null;
@@ -703,6 +717,20 @@ function displayUrl(contents: { getURL(): string }): string {
   return !url || url.startsWith('file://') || isUiDevUrl(url) ? 'about:blank' : url;
 }
 
+/**
+ * `http:` is the only scheme a tab is explicitly warned about. Non-web schemes
+ * (the built-in start page, about:blank) are not presented as insecure because
+ * they are not remote origins.
+ */
+function isSecurePageUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol !== 'http:';
+  } catch {
+    return true;
+  }
+}
+
 function isBlankTab(tab: TabRuntime): boolean {
   return !tab.loadingErrorPage && displayUrl(tab.view.webContents) === 'about:blank';
 }
@@ -724,10 +752,11 @@ function tabState(): TabsState {
     const runtime = tabById(record.id);
     if (!runtime) continue;
     const contents = runtime.view.webContents;
+    const url = runtime.loadingErrorPage ? runtime.lastFailedUrl : displayUrl(contents);
     tabs.push({
       id: record.id,
-      title: contents.getTitle() || nt('native.tab.newTab'),
-      url: runtime.loadingErrorPage ? runtime.lastFailedUrl : displayUrl(contents),
+      title: resolveTabTitle(contents.getTitle(), url, nt('native.tab.newTab')),
+      url,
       loading: contents.isLoading(),
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
@@ -736,6 +765,11 @@ function tabState(): TabsState {
       closable: tabClosable(runtime),
       owner: runtime.owner,
       capturing: captureManager?.isCapturing(record.id) ?? false,
+      faviconUrl: runtime.faviconUrl,
+      audible: runtime.audible,
+      muted: runtime.muted,
+      secure: isSecurePageUrl(url),
+      pendingUrl: runtime.pendingUrl,
     });
   }
   return { tabs, activeTabId: activeId };
@@ -2209,6 +2243,19 @@ function activateTab(id: string, focus = true): boolean {
   return true;
 }
 
+function setTabMuted(id: string, muted: boolean): boolean {
+  const tab = tabById(id);
+  if (!tab) return false;
+  if (tab.muted !== muted) {
+    tab.muted = muted;
+    tab.view.webContents.setAudioMuted(muted);
+  }
+  // Muting is deliberately orthogonal to activation: a background tab can be
+  // silenced without leaving the page the user is reading.
+  publishTabs();
+  return true;
+}
+
 function attachContent(): void {
   const target =
     (lastPageTabId ? tabById(lastPageTabId) : null) ??
@@ -2434,6 +2481,20 @@ function installMenu(): void {
       zoomIn,
       zoomOut,
       zoomReset,
+      newTab: () => void menuNewTab(),
+      newTabToRight: () => void menuNewTabToRight(),
+      duplicateTab: () => void menuDuplicateTab(),
+      closeTab: () => void menuCloseTab(),
+      closeOtherTabs: () => void menuCloseAround('others'),
+      closeTabsToLeft: () => void menuCloseAround('left'),
+      closeTabsToRight: () => void menuCloseAround('right'),
+      reopenClosedTab: () => void menuReopenClosedTab(),
+      closeWindow: menuCloseWindow,
+      jumpToTab: jumpToTabPosition,
+      jumpToLastTab: () => jumpToTabPosition(0),
+      nextTab: () => cycleTab(1),
+      previousTab: () => cycleTab(-1),
+      selectSection: (section) => void activateSection(section, true),
     },
     nt
   );
@@ -2511,6 +2572,50 @@ function showPageContextMenu(tab: TabRuntime, params: ContextMenuParams): void {
   Menu.buildFromTemplate(template).popup({ window: win ?? undefined });
 }
 
+/**
+ * Native menu for a tab in the strip, opened at the pointer. It acts on the
+ * right-clicked tab and never activates it, so a background tab's menu cannot
+ * change what the user is reading.
+ */
+function showTabContextMenu(tabId: string, x: number, y: number): void {
+  const tab = tabById(tabId);
+  if (!tab || !win) return;
+  const url = pageUrlForSession(tab);
+  const closable = tabClosable(tab);
+
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: nt('native.menu.newTabToRight'),
+      click: () => void createPageTab(null, 'user', tabId),
+    },
+    { label: nt('native.menu.duplicateTab'), click: () => void duplicateTab(tabId) },
+    { type: 'separator' },
+    {
+      label: tab.muted ? nt('native.menu.unmuteTab') : nt('native.menu.muteTab'),
+      click: () => setTabMuted(tabId, !tab.muted),
+    },
+    {
+      label: nt('native.menu.copyAddress'),
+      enabled: Boolean(url),
+      click: () => clipboard.writeText(url ?? ''),
+    },
+    { type: 'separator' },
+    { label: nt('native.menu.closeOtherTabs'), click: () => void closeTabsAround(tabId, 'others') },
+    { label: nt('native.menu.closeTabsToLeft'), click: () => void closeTabsAround(tabId, 'left') },
+    {
+      label: nt('native.menu.closeTabsToRight'),
+      click: () => void closeTabsAround(tabId, 'right'),
+    },
+    {
+      label: nt('native.menu.closeTab'),
+      enabled: closable,
+      click: () => void closeTab(tabId),
+    },
+  ];
+
+  Menu.buildFromTemplate(template).popup({ window: win, x, y });
+}
+
 function focusAddressBar(): void {
   chromeView?.webContents.focus();
   chromeView?.webContents.send(EVENTS.focusAddressBar);
@@ -2577,7 +2682,14 @@ function wireContentEvents(tab: TabRuntime): void {
     }
   });
 
+  contents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+    if (!isMainFrame || isInPlace) return;
+    tab.pendingUrl = url;
+    publishTabs();
+  });
+
   contents.on('did-stop-loading', () => {
+    tab.pendingUrl = null;
     if (!isActiveTab(tab)) {
       publishTabs();
       return;
@@ -2588,6 +2700,7 @@ function wireContentEvents(tab: TabRuntime): void {
 
   contents.on('did-navigate', (_event, url) => {
     tab.lastUrl = url;
+    tab.pendingUrl = null;
     if (tab.loadingErrorPage) {
       publishTabs();
       return;
@@ -2618,8 +2731,22 @@ function wireContentEvents(tab: TabRuntime): void {
     else publishTabs();
   });
 
+  contents.on('audio-state-changed', (event) => {
+    if (tab.audible === event.audible) return;
+    tab.audible = event.audible;
+    publishTabs();
+  });
+
+  contents.on('page-favicon-updated', (_event, favicons) => {
+    const candidate = pickFaviconCandidate(favicons);
+    if (candidate === tab.faviconUrl) return;
+    tab.faviconUrl = candidate;
+    publishTabs();
+  });
+
   contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (!isMainFrame || code === -3 || tab.loadingErrorPage) return;
+    tab.pendingUrl = null;
     void showError(tab, url, `${code} ${description}`);
   });
 
@@ -2680,6 +2807,9 @@ function configureContentView(tab: TabRuntime): void {
   hardenContentView(tab.view, (url) => void navigateTab(tab, url));
   wireContentEvents(tab);
   wireShortcuts(tab.view);
+  // Muting belongs to the WebContents, so a replacement view (renderer recovery)
+  // has to be re-muted from the intent stored on the runtime.
+  tab.view.webContents.setAudioMuted(tab.muted);
 }
 
 async function recoverTab(tab: TabRuntime, reason: string): Promise<void> {
@@ -2831,14 +2961,15 @@ function ensureAgentRunTab(): TabRuntime | null {
 function createTabRuntime(
   partition: string,
   closable: boolean,
-  owner: 'user' | 'agent' = 'user'
+  owner: 'user' | 'agent' = 'user',
+  afterId?: string | null
 ): TabRuntime {
   const id = `tab-${createIsolatedId()}`;
   const view = new WebContentsView({
     webPreferences: contentWebPreferences(partition),
   });
   view.setBackgroundColor('#00000000');
-  tabModel.add({ id, closable });
+  tabModel.add({ id, closable }, afterId ?? null);
   const runtime: TabRuntime = {
     id,
     owner,
@@ -2849,6 +2980,11 @@ function createTabRuntime(
     lastFailedUrl: '',
     lastUrl: '',
     recovering: false,
+    faviconUrl: null,
+    audible: false,
+    muted: false,
+    secure: true,
+    pendingUrl: null,
   };
   tabRuntime.set(id, runtime);
   configureContentView(runtime);
@@ -2934,7 +3070,8 @@ function setNavCollapsed(collapsed: boolean): SectionActionResult {
 
 async function createPageTab(
   rawUrl: string | null,
-  owner: 'user' | 'agent' = 'user'
+  owner: 'user' | 'agent' = 'user',
+  afterId?: string | null
 ): Promise<TabActionResult> {
   let target: string | null = null;
   if (rawUrl && rawUrl.trim()) {
@@ -2942,7 +3079,7 @@ async function createPageTab(
     if (!target) return { ok: false, error: 'invalid-url' };
   }
 
-  const tab = createTabRuntime(SHARED_PARTITION, true, owner);
+  const tab = createTabRuntime(SHARED_PARTITION, true, owner, afterId);
   activateTab(tab.id, true);
 
   try {
@@ -2991,6 +3128,8 @@ async function closeTab(
     if (!replacement.ok) return { ok: false, error: replacement.error };
   }
 
+  reopenStack.push(tab.owner === 'user' ? pageUrlForSession(tab) : null);
+
   try {
     win?.contentView.removeChildView(tab.view);
   } catch {
@@ -3016,6 +3155,114 @@ async function closeTab(
   }
 
   return { ok: true, state: tabState(), info: getSessionInfo() };
+}
+
+async function duplicateTab(tabId: string): Promise<TabActionResult> {
+  const source = tabById(tabId);
+  if (!source) return { ok: false, error: 'tab-not-found' };
+  return createPageTab(pageUrlForSession(source), 'user', source.id);
+}
+
+async function reopenClosedTab(): Promise<TabActionResult> {
+  const url = reopenStack.pop();
+  if (!url) return { ok: false, error: 'nothing-to-reopen' };
+  const result = await createPageTab(url);
+  if (!result.ok) reopenStack.push(url);
+  return result;
+}
+
+type TabCloseScope = 'others' | 'left' | 'right';
+
+/**
+ * Relative close re-checks closable tabs as it goes, so the tab the model
+ * protects (a sole start-page tab) survives a "close others" from the strip.
+ */
+async function closeTabsAround(tabId: string, scope: TabCloseScope): Promise<TabActionResult> {
+  const order = tabModel.list();
+  const anchor = order.findIndex((record) => record.id === tabId);
+  if (anchor < 0) return { ok: false, error: 'tab-not-found' };
+  const targets =
+    scope === 'others'
+      ? order.filter((_, index) => index !== anchor)
+      : scope === 'left'
+        ? order.slice(0, anchor)
+        : order.slice(anchor + 1);
+
+  let failed: TabActionResult | null = null;
+  for (const target of targets) {
+    const runtime = tabById(target.id);
+    if (!runtime || !tabClosable(runtime)) continue;
+    const result = await closeTab(target.id);
+    if (!result.ok && result.error !== 'last-tab') failed = result;
+  }
+  publishTabs();
+  return failed ?? { ok: true, state: tabState(), info: getSessionInfo() };
+}
+
+/**
+ * Tab verbs belong to the browser destination. While a section view is shown the
+ * strip is not visible, so a shortcut resolves to nothing instead of mutating
+ * tabs the user cannot see.
+ */
+function atBrowserDestination(): boolean {
+  return activeSection === 'home';
+}
+
+function stripTabIds(): string[] {
+  return tabModel.list().map((record) => record.id);
+}
+
+function jumpToTabPosition(position: number): void {
+  if (!atBrowserDestination()) return;
+  const ids = stripTabIds();
+  const target = position === 0 ? ids[ids.length - 1] : ids[position - 1];
+  if (target) activateTab(target, true);
+}
+
+function cycleTab(delta: 1 | -1): void {
+  if (!atBrowserDestination()) return;
+  const ids = stripTabIds();
+  if (ids.length === 0) return;
+  const current = ids.indexOf(tabModel.activeId ?? '');
+  const next = current < 0 ? 0 : (current + delta + ids.length) % ids.length;
+  const target = ids[next];
+  if (target) activateTab(target, true);
+}
+
+async function menuNewTab(): Promise<void> {
+  if (!atBrowserDestination()) return;
+  await createPageTab(null);
+}
+
+async function menuNewTabToRight(): Promise<void> {
+  if (!atBrowserDestination()) return;
+  await createPageTab(null, 'user', activeTab()?.id ?? null);
+}
+
+async function menuCloseTab(): Promise<void> {
+  if (!atBrowserDestination()) return;
+  const tab = activeTab();
+  if (tab) await closeTab(tab.id);
+}
+
+async function menuCloseAround(scope: TabCloseScope): Promise<void> {
+  if (!atBrowserDestination()) return;
+  const tab = activeTab();
+  if (tab) await closeTabsAround(tab.id, scope);
+}
+
+function menuCloseWindow(): void {
+  win?.close();
+}
+
+async function menuReopenClosedTab(): Promise<void> {
+  await reopenClosedTab();
+}
+
+async function menuDuplicateTab(): Promise<void> {
+  if (!atBrowserDestination()) return;
+  const tab = activeTab();
+  if (tab) await duplicateTab(tab.id);
 }
 
 function registerIpc(): void {
@@ -3311,6 +3558,21 @@ function registerIpc(): void {
     }
   });
 
+  ipcMain.handle(IPC.capturePreviewCandidate, async (event, raw: unknown) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    const input = sanitizeCandidatePreviewInput(raw);
+    if (!input) return { ok: false, error: 'invalid-request' };
+    const tabId = captureTabIdFrom(input.tabId);
+    if (!tabId) return { ok: false, error: 'no-active-page' };
+    const target = captureTargetForTab(tabId);
+    if (!target) return { ok: false, error: 'no-active-page' };
+    return candidatePreviewService.get(target.fetcher, {
+      tabId,
+      url: input.url,
+      pageUrl: input.pageUrl,
+    });
+  });
+
   ipcMain.handle(IPC.backendGetState, (event) => {
     if (!isTrusted(event)) return null;
     return backendManager?.getState() ?? null;
@@ -3532,11 +3794,27 @@ function registerIpc(): void {
     if (typeof tabId !== 'string' || !tabId.trim()) {
       return { ok: false, error: 'invalid-tab-id' };
     }
-    if (!activateTab(tabId.trim(), true)) {
+    // Keyboard traversal inside the strip activates without stealing focus from
+    // the tab it is about to move to next.
+    const focus = (raw as Record<string, unknown>).focus !== false;
+    if (!activateTab(tabId.trim(), focus)) {
       return { ok: false, error: 'tab-not-found' };
     }
     return { ok: true, state: tabState(), info: getSessionInfo() };
   });
+
+  const tabIdentityIpc = createTabIdentityIpcHandlers({
+    isTrusted,
+    resolveFavicon: (url) => faviconCache.resolve(url),
+    setMuted: setTabMuted,
+    showContextMenu: showTabContextMenu,
+  });
+
+  ipcMain.handle(IPC.tabFavicon, tabIdentityIpc.favicon);
+
+  ipcMain.handle(IPC.tabSetMuted, tabIdentityIpc.setMuted);
+
+  ipcMain.handle(IPC.tabContextMenu, tabIdentityIpc.contextMenu);
 
   ipcMain.handle(IPC.permissionRespond, (event, raw: unknown) => {
     if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
@@ -5256,6 +5534,7 @@ app.on('will-quit', () => {
   sessionReady = false;
   historyStore?.close();
   historyStore = null;
+  reopenStack.clear();
   stopAutoUpdates();
   tray?.destroy();
   tray = null;

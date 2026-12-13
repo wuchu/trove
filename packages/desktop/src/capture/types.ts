@@ -126,6 +126,14 @@ export interface PageScanResult {
   capped: number;
 }
 
+export interface CandidatePreviewInput {
+  tabId?: string;
+  url: string;
+  pageUrl?: string;
+}
+
+export type CandidatePreviewResult = { ok: true; dataUrl: string } | { ok: false; error: string };
+
 export interface CompletedTrack {
   bytes: Buffer;
   mimeType: string;

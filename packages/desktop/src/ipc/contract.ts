@@ -1,4 +1,6 @@
 import type {
+  CandidatePreviewInput,
+  CandidatePreviewResult,
   CaptureSessionSnapshot,
   CaptureTargetKind,
   MediaCandidate,
@@ -17,7 +19,14 @@ import type { BackendState } from '../backend/types';
 
 export type { CrashRecord };
 
-export type { CaptureSessionSnapshot, MediaCandidate, PageScanResult, VideoMode };
+export type {
+  CandidatePreviewInput,
+  CandidatePreviewResult,
+  CaptureSessionSnapshot,
+  MediaCandidate,
+  PageScanResult,
+  VideoMode,
+};
 export type { CaptureTargetKind };
 
 export type CaptureStateSnapshot = CaptureSessionSnapshot;
@@ -70,6 +79,7 @@ export const IPC = {
   captureGetState: 'desktop:capture-get-state',
   captureScan: 'desktop:capture-scan',
   captureSaveCandidates: 'desktop:capture-save-candidates',
+  capturePreviewCandidate: 'desktop:capture-preview-candidate',
   backendGetState: 'desktop:backend-get-state',
   backendGetInfo: 'desktop:backend-get-info',
   backendRequest: 'desktop:backend-request',
@@ -93,6 +103,9 @@ export const IPC = {
   tabCreate: 'desktop:tab-create',
   tabClose: 'desktop:tab-close',
   tabActivate: 'desktop:tab-activate',
+  tabFavicon: 'desktop:tab-favicon',
+  tabSetMuted: 'desktop:tab-set-muted',
+  tabContextMenu: 'desktop:tab-context-menu',
   permissionRespond: 'desktop:permission-respond',
   permissionDecisionsList: 'desktop:permission-decisions-list',
   permissionDecisionsRevoke: 'desktop:permission-decisions-revoke',
@@ -227,6 +240,15 @@ export interface BrowserTabState {
   closable: boolean;
   owner: 'user' | 'agent';
   capturing: boolean;
+  /** First favicon URL the page declared, or null when it declared none. */
+  faviconUrl: string | null;
+  /** The page is producing audio right now. */
+  audible: boolean;
+  muted: boolean;
+  /** False only for `http:` pages; local and non-web origins are not warnings. */
+  secure: boolean;
+  /** Main-frame URL being navigated to, while a navigation has not committed. */
+  pendingUrl: string | null;
 }
 
 export interface TabsState {
@@ -278,6 +300,13 @@ export interface TabActionResult {
   error?: string;
   state?: TabsState;
   info?: SessionInfo;
+}
+
+/** Cached strip icon for a declared favicon URL, resolved by the main process. */
+export interface TabFaviconResult {
+  ok: boolean;
+  dataUrl: string | null;
+  error?: string;
 }
 
 export interface PermissionRequestState {
@@ -861,4 +890,17 @@ export function sanitizeCandidates(raw: unknown): MediaCandidate[] | null {
   }
 
   return candidates.length > 0 ? candidates : null;
+}
+
+export function sanitizeCandidatePreviewInput(raw: unknown): CandidatePreviewInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const input = raw as Record<string, unknown>;
+  if (typeof input.url !== 'string') return null;
+  const url = input.url.trim();
+  if (url.length === 0 || url.length > 4096) return null;
+  return {
+    tabId: typeof input.tabId === 'string' && input.tabId.length > 0 ? input.tabId : undefined,
+    url,
+    pageUrl: typeof input.pageUrl === 'string' ? input.pageUrl.slice(0, 4096) : undefined,
+  };
 }

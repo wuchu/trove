@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   EVENTS,
   IPC,
   isAllowedNavigationUrl,
   isVideoMode,
   normalizeNavigationUrl,
+  sanitizeCandidatePreviewInput,
   sanitizeCandidates,
 } from '../src/ipc/contract';
+import type { BrowserTabState, CandidatePreviewResult } from '../src/ipc/contract';
 
 describe('IPC channels', () => {
   it('exposes the diagnostics channels', () => {
@@ -101,5 +103,61 @@ describe('permission IPC surface', () => {
     expect(EVENTS.permissionQueue).toBe('desktop:permission-queue');
     expect('permissionRequest' in EVENTS).toBe(false);
     expect('permissionResolved' in EVENTS).toBe(false);
+  });
+});
+
+describe('sanitizeCandidatePreviewInput', () => {
+  it('keeps a well-formed request and trims the url', () => {
+    expect(
+      sanitizeCandidatePreviewInput({
+        tabId: 'tab-1',
+        url: '  https://cdn.test/a.png  ',
+        pageUrl: 'https://site.test/',
+      })
+    ).toEqual({ tabId: 'tab-1', url: 'https://cdn.test/a.png', pageUrl: 'https://site.test/' });
+  });
+
+  it('drops optional fields that are not strings', () => {
+    expect(sanitizeCandidatePreviewInput({ url: 'https://cdn.test/a.png' })).toEqual({
+      tabId: undefined,
+      url: 'https://cdn.test/a.png',
+      pageUrl: undefined,
+    });
+  });
+
+  it('rejects missing, empty, or oversized urls', () => {
+    expect(sanitizeCandidatePreviewInput(null)).toBeNull();
+    expect(sanitizeCandidatePreviewInput({ url: '' })).toBeNull();
+    expect(
+      sanitizeCandidatePreviewInput({ url: `https://cdn.test/${'a'.repeat(5000)}` })
+    ).toBeNull();
+    expect(sanitizeCandidatePreviewInput({ url: 42 })).toBeNull();
+  });
+});
+
+describe('capture preview surface', () => {
+  it('routes candidate previews through their own channel', () => {
+    expect(IPC.capturePreviewCandidate).toBe('desktop:capture-preview-candidate');
+  });
+
+  it('returns a success data URL or a coarse error code', () => {
+    expectTypeOf<CandidatePreviewResult>().toEqualTypeOf<
+      { ok: true; dataUrl: string } | { ok: false; error: string }
+    >();
+  });
+});
+
+describe('tab identity surface', () => {
+  it('publishes favicon, audio, connection, and pending-url state', () => {
+    expectTypeOf<BrowserTabState['faviconUrl']>().toEqualTypeOf<string | null>();
+    expectTypeOf<BrowserTabState['audible']>().toEqualTypeOf<boolean>();
+    expectTypeOf<BrowserTabState['muted']>().toEqualTypeOf<boolean>();
+    expectTypeOf<BrowserTabState['secure']>().toEqualTypeOf<boolean>();
+    expectTypeOf<BrowserTabState['pendingUrl']>().toEqualTypeOf<string | null>();
+  });
+
+  it('routes icon lookup and per-tab muting through their own channels', () => {
+    expect(IPC.tabFavicon).toBe('desktop:tab-favicon');
+    expect(IPC.tabSetMuted).toBe('desktop:tab-set-muted');
   });
 });

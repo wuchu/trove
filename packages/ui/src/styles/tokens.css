@@ -3,4 +3,7 @@
 :root {
   --titlebar-height: 44px;
   --traffic-light-reserve: 80px;
+  /* Tab strip: shared-width bounds before the strip starts scrolling. */
+  --tab-width-max: 230px;
+  --tab-min-width: 96px;
 }

@@ -1,11 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Select } from 'antd';
 import type { MessageKey } from 'i18n';
 import type { CaptureSessionSnapshot, MediaCandidate, TabsState } from '../bridge/types';
 import { useDesktopEvent } from '../bridge/hooks';
+import { getMediaBaseUrl, refreshMediaBaseUrl } from '../console/runtime';
 import { useI18n } from '../i18n';
+import {
+  captureFileUrl,
+  captureThumbnailUrl,
+  formatBytes,
+  initialCandidatePreview,
+  isContextBoundSource,
+  mediaKind,
+  reduceCandidatePreview,
+  type CandidatePreviewEvent,
+  type CandidatePreviewState,
+} from './preview';
 
 const api = window.desktop;
+
+type SavedItem = CaptureSessionSnapshot['recentItems'][number];
 
 interface LocalLogEntry {
   id: number;
@@ -23,11 +37,12 @@ interface TabPanelState {
   capture: CaptureSessionSnapshot | null;
   candidates: MediaCandidate[];
   selected: Set<number>;
+  previews: Record<string, CandidatePreviewState>;
   log: LocalLogEntry[];
 }
 
 function emptyTabState(): TabPanelState {
-  return { capture: null, candidates: [], selected: new Set(), log: [] };
+  return { capture: null, candidates: [], selected: new Set(), previews: {}, log: [] };
 }
 
 function formatEvent(event: CaptureEvent): string {
@@ -45,11 +60,218 @@ function hasAppTab(state: TabsState | null): boolean {
   return active?.kind === 'app';
 }
 
+function kindGlyph(kind: string | undefined): string {
+  switch (kind) {
+    case 'img':
+      return 'IMG';
+    case 'background':
+      return 'BG';
+    case 'poster':
+      return 'VID';
+    default:
+      return 'MED';
+  }
+}
+
+function SavedItemTile({
+  item,
+  base,
+  onOpen,
+}: {
+  item: SavedItem;
+  base: string;
+  onOpen: (item: SavedItem) => void;
+}) {
+  const { t } = useI18n();
+  const [failed, setFailed] = useState(false);
+  const kind = mediaKind(item.mimeType);
+  const fallback = failed || kind === 'file';
+
+  return (
+    <button
+      type="button"
+      className="capture-recent-item"
+      title={formatBytes(item.size)}
+      onClick={() => onOpen(item)}
+    >
+      <span className={`capture-recent-thumb${fallback ? ' is-fallback' : ''}`}>
+        {fallback ? (
+          <span className="capture-recent-fallback" aria-hidden>
+            {kind === 'video' ? 'VID' : kind === 'image' ? 'IMG' : 'MED'}
+          </span>
+        ) : (
+          <img
+            src={captureThumbnailUrl(item.hash, 'large', base)}
+            alt=""
+            loading="lazy"
+            onError={() => setFailed(true)}
+          />
+        )}
+      </span>
+      {item.duplicate ? (
+        <span className="capture-recent-badge">{t('capture.recent.duplicate')}</span>
+      ) : null}
+      <span className="capture-recent-meta">
+        <span className="capture-recent-kind">
+          {kind === 'video' ? 'VID' : kind === 'image' ? 'IMG' : 'MED'}
+        </span>
+        <span>{formatBytes(item.size)}</span>
+      </span>
+    </button>
+  );
+}
+
+function CandidateRow({
+  tabId,
+  candidate,
+  index,
+  checked,
+  preview,
+  onToggle,
+  onPreview,
+}: {
+  tabId: string;
+  candidate: MediaCandidate;
+  index: number;
+  checked: boolean;
+  preview: CandidatePreviewState;
+  onToggle: (index: number, checked: boolean) => void;
+  onPreview: (url: string, event: CandidatePreviewEvent) => void;
+}) {
+  const { t } = useI18n();
+  const rowRef = useRef<HTMLLabelElement | null>(null);
+  const requested = useRef(false);
+
+  useEffect(() => {
+    if (preview.status === 'idle') requested.current = false;
+  }, [preview.status]);
+
+  useEffect(() => {
+    if (preview.status !== 'idle') return;
+    const load = () => {
+      if (requested.current) return;
+      requested.current = true;
+      if (isContextBoundSource(candidate.url)) {
+        onPreview(candidate.url, { type: 'fallback' });
+        return;
+      }
+      onPreview(candidate.url, { type: 'load' });
+      void api
+        .capturePreviewCandidate({ tabId, url: candidate.url, pageUrl: candidate.pageUrl })
+        .then((result) => {
+          onPreview(
+            candidate.url,
+            result.ok ? { type: 'ready', dataUrl: result.dataUrl } : { type: 'fallback' }
+          );
+        })
+        .catch(() => onPreview(candidate.url, { type: 'fallback' }));
+    };
+
+    const node = rowRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      load();
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        load();
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [candidate.url, candidate.pageUrl, preview.status, tabId, onPreview]);
+
+  const dimensions =
+    candidate.width && candidate.height ? ` · ${candidate.width}×${candidate.height}` : '';
+
+  return (
+    <label ref={rowRef} className="candidate">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onToggle(index, event.target.checked)}
+      />
+      <span
+        className="candidate-thumb"
+        aria-hidden
+        title={
+          preview.status === 'ready'
+            ? undefined
+            : preview.status === 'loading'
+              ? t('capture.preview.loading')
+              : t('capture.preview.unavailable')
+        }
+      >
+        {preview.status === 'ready' ? (
+          <img src={preview.dataUrl} alt="" loading="lazy" />
+        ) : preview.status === 'loading' ? (
+          <span className="candidate-thumb-skeleton" />
+        ) : (
+          <span className="candidate-thumb-icon">{kindGlyph(candidate.kind)}</span>
+        )}
+      </span>
+      <span className="candidate-meta">
+        <span className="candidate-kind">{`${candidate.kind || 'media'}${dimensions}`}</span>
+        <span className="candidate-url" title={candidate.url}>
+          {candidate.url}
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function PreviewOverlay({
+  item,
+  base,
+  onClose,
+}: {
+  item: SavedItem;
+  base: string;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const kind = mediaKind(item.mimeType);
+  return (
+    <div
+      className="capture-preview-overlay"
+      role="dialog"
+      aria-modal="false"
+      aria-label={t('capture.preview.title')}
+    >
+      <button
+        type="button"
+        className="capture-preview-close"
+        aria-label={t('capture.preview.close')}
+        onClick={onClose}
+      >
+        ×
+      </button>
+      <div className="capture-preview-body">
+        {kind === 'video' ? (
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            poster={captureThumbnailUrl(item.hash, 'large', base)}
+            src={captureFileUrl(item.hash, base)}
+          />
+        ) : (
+          <img src={captureFileUrl(item.hash, base)} alt="" />
+        )}
+      </div>
+      <div className="capture-preview-meta">{`${item.mimeType} · ${formatBytes(item.size)}`}</div>
+    </div>
+  );
+}
+
 export function CapturePanel() {
   const { t } = useI18n();
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [records, setRecords] = useState<Record<string, TabPanelState>>({});
   const [activeTabIsApp, setActiveTabIsApp] = useState(false);
+  const [mediaBase, setMediaBase] = useState<string>(() => getMediaBaseUrl());
+  const [previewItem, setPreviewItem] = useState<SavedItem | null>(null);
   const logId = useRef(0);
 
   const current = activeTabId ? records[activeTabId] : undefined;
@@ -57,6 +279,7 @@ export function CapturePanel() {
   const candidates = current?.candidates ?? [];
   const selected = current?.selected ?? new Set<number>();
   const localLog = current?.log ?? [];
+  const recentItems = capture?.recentItems ?? [];
 
   function updateTab(tabId: string, updater: (current: TabPanelState) => TabPanelState) {
     setRecords((existing) => ({
@@ -64,6 +287,20 @@ export function CapturePanel() {
       [tabId]: updater(existing[tabId] ?? emptyTabState()),
     }));
   }
+
+  const updatePreview = useCallback((tabId: string, url: string, event: CandidatePreviewEvent) => {
+    setRecords((existing) => {
+      const entry = existing[tabId] ?? emptyTabState();
+      const previous = entry.previews[url] ?? { status: 'idle' as const };
+      return {
+        ...existing,
+        [tabId]: {
+          ...entry,
+          previews: { ...entry.previews, [url]: reduceCandidatePreview(previous, event) },
+        },
+      };
+    });
+  }, []);
 
   useDesktopEvent(api.onTabs, (state: TabsState) => {
     if (!state || !Array.isArray(state.tabs)) return;
@@ -83,6 +320,29 @@ export function CapturePanel() {
     if (!state?.tabId) return;
     updateTab(state.tabId, (entry) => ({ ...entry, capture: state }));
   });
+
+  useEffect(() => {
+    let cancelled = false;
+    void refreshMediaBaseUrl().then((base) => {
+      if (!cancelled) setMediaBase(base);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    setPreviewItem(null);
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!previewItem) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPreviewItem(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewItem]);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,7 +394,12 @@ export function CapturePanel() {
       return;
     }
     const found = result.result?.candidates || [];
-    updateTab(tabId, (current) => ({ ...current, candidates: found, selected: new Set() }));
+    updateTab(tabId, (current) => ({
+      ...current,
+      candidates: found,
+      selected: new Set(),
+      previews: {},
+    }));
     appendLocal('scan', `${found.length}/${result.result?.totalFound ?? 0} candidates`);
   }
 
@@ -157,6 +422,7 @@ export function CapturePanel() {
       ...current,
       candidates: [],
       selected: new Set(),
+      previews: {},
     }));
   }
 
@@ -244,6 +510,31 @@ export function CapturePanel() {
             <span key={label} className="counter">{`${t(label)} ${value}`}</span>
           ))}
       </div>
+      <div className="capture-recent">
+        <div className="capture-recent-head">{t('capture.recent.title')}</div>
+        {disabledByTab ? (
+          <div className="muted">{t('capture.notWebPage')}</div>
+        ) : recentItems.length === 0 ? (
+          <div className="muted">{t('capture.recent.empty')}</div>
+        ) : (
+          <div className="capture-recent-grid">
+            {[0, 1].map((column) => (
+              <div key={column} className="capture-recent-col">
+                {recentItems
+                  .filter((_item, index) => index % 2 === column)
+                  .map((item, index) => (
+                    <SavedItemTile
+                      key={`${item.hash}-${item.capturedAt}-${column}-${index}`}
+                      item={item}
+                      base={mediaBase}
+                      onOpen={setPreviewItem}
+                    />
+                  ))}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="capture-actions">
         <Button disabled={disabledByTab} onClick={() => void scanPage()}>
           {t('capture.scanPage')}
@@ -259,29 +550,28 @@ export function CapturePanel() {
         {disabledByTab ? null : candidates.length === 0 ? (
           <div className="muted">{t('capture.notScanned')}</div>
         ) : (
-          candidates.map((candidate, index) => {
-            const size =
-              candidate.width && candidate.height ? `${candidate.width}×${candidate.height} ` : '';
-            return (
-              <label key={`${candidate.url}-${index}`} className="candidate">
-                <input
-                  type="checkbox"
-                  checked={selected.has(index)}
-                  onChange={(event) => {
-                    if (!activeTabId) return;
-                    const checked = event.target.checked;
-                    updateTab(activeTabId, (current) => {
-                      const next = new Set(current.selected);
-                      if (checked) next.add(index);
-                      else next.delete(index);
-                      return { ...current, selected: next };
-                    });
-                  }}
-                />
-                <span>{`${candidate.kind || 'media'} ${size}${candidate.url}`.slice(0, 240)}</span>
-              </label>
-            );
-          })
+          candidates.map((candidate, index) => (
+            <CandidateRow
+              key={`${candidate.url}-${index}`}
+              tabId={activeTabId ?? ''}
+              candidate={candidate}
+              index={index}
+              checked={selected.has(index)}
+              preview={current?.previews[candidate.url] ?? initialCandidatePreview(candidate.url)}
+              onToggle={(target, checked) => {
+                if (!activeTabId) return;
+                updateTab(activeTabId, (entry) => {
+                  const next = new Set(entry.selected);
+                  if (checked) next.add(target);
+                  else next.delete(target);
+                  return { ...entry, selected: next };
+                });
+              }}
+              onPreview={(url, event) => {
+                if (activeTabId) updatePreview(activeTabId, url, event);
+              }}
+            />
+          ))
         )}
       </div>
       <div className="capture-log">
@@ -302,6 +592,9 @@ export function CapturePanel() {
             );
           })}
       </div>
+      {previewItem ? (
+        <PreviewOverlay item={previewItem} base={mediaBase} onClose={() => setPreviewItem(null)} />
+      ) : null}
     </section>
   );
 }

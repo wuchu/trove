@@ -10,6 +10,7 @@ import {
   toolStatus,
   turnStatusLine,
 } from '../src/chat/view-model';
+import { makeTab } from './tab-state-fixture';
 import type { ChatThread, ChatToolCard, ChatTurnView, CopilotState } from 'desktop/ipc/contract';
 
 const t = (key: MessageKey, params?: MessageParams) => translate(SOURCE_LOCALE, key, params);
@@ -50,19 +51,13 @@ function state(overrides: Partial<CopilotState> = {}): CopilotState {
       reason: null,
       checkedAt: 1,
     },
-    activeTab: {
+    activeTab: makeTab({
       id: 'tab-1',
       title: 'Example',
       url: 'https://example.com/',
-      loading: false,
-      canGoBack: false,
-      canGoForward: false,
-      error: null,
       active: true,
       closable: false,
-      owner: 'user',
-      capturing: false,
-    },
+    }),
     agentTargetTab: null,
     tabs: [],
     queuedCount: 0,

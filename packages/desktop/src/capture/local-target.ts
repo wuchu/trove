@@ -84,6 +84,11 @@ class LocalDebuggerChannel implements DebuggerChannel {
   }
 }
 
+function timeoutSignal(timeoutMs?: number): AbortSignal | undefined {
+  if (!timeoutMs || timeoutMs <= 0) return undefined;
+  return AbortSignal.timeout(timeoutMs);
+}
+
 function refererHeaders(pageUrl: string): Record<string, string> {
   if (!pageUrl) return {};
   try {
@@ -112,11 +117,15 @@ class LocalPageFetcher implements PageFetcher {
     return (await this.webContents.session.fetch(url, {
       headers: init?.headers,
       redirect: init?.redirect ?? 'follow',
+      ...(init?.signal ? { signal: init.signal } : {}),
     })) as FetchResponseLike;
   }
 
   async fetchBytes(url: string, options: FetchBytesOptions): Promise<Buffer> {
-    const response = await this.fetch(url, { headers: options.headers });
+    const response = await this.fetch(url, {
+      headers: options.headers,
+      signal: timeoutSignal(options.timeoutMs),
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length > options.maxBytes) throw new Error('too-large');
@@ -130,7 +139,10 @@ class LocalPageFetcher implements PageFetcher {
   ): Promise<FetchRangeResult> {
     const headers = { ...(options.headers ?? {}) };
     headers.Range = `bytes=${range.start}-${range.end}`;
-    const response = await this.fetch(url, { headers });
+    const response = await this.fetch(url, {
+      headers,
+      signal: timeoutSignal(options.timeoutMs),
+    });
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length > options.maxBytes) throw new Error('too-large');
     return { status: response.status, bytes };

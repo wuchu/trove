@@ -18,6 +18,7 @@ export interface FetchResponseLike {
 export interface FetchOptions {
   headers?: Record<string, string>;
   redirect?: 'follow';
+  signal?: AbortSignal;
 }
 
 export interface FetchBytesOptions {

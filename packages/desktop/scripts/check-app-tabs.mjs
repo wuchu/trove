@@ -95,11 +95,11 @@ try {
 
   const settings = await evaluate(`window.desktop.sectionActivate('settings')`);
   const tags = await evaluate(`window.desktop.sectionActivate('tags')`);
-  const tasks = await evaluate(`window.desktop.sectionActivate('tasks')`);
+  const automations = await evaluate(`window.desktop.sectionActivate('automations')`);
   await sleep(700);
   result.settingsOk = settings.result?.value?.ok === true;
   result.tagsOk = tags.result?.value?.ok === true;
-  result.tasksOk = tasks.result?.value?.ok === true;
+  result.automationsOk = automations.result?.value?.ok === true;
 
   const tabs = await evaluate(`window.desktop.tabsGetState()`);
   result.pageTabsOnly = (tabs.result?.value?.tabs ?? []).every(
@@ -126,7 +126,7 @@ try {
   result.targets = targets.map((entry) => entry.url);
 
   const sectionTargets = targets.filter((entry) =>
-    /\/(library|tags|tasks|desktop-settings)\.html$/.test(entry.url)
+    /\/(library|tags|automations|desktop-settings)\.html$/.test(entry.url)
   );
   const pageHealth = {};
   for (const entry of sectionTargets) {
@@ -153,7 +153,7 @@ try {
     result.bodyClassLibrary === true &&
     result.settingsOk === true &&
     result.tagsOk === true &&
-    result.tasksOk === true &&
+    result.automationsOk === true &&
     result.pageTabsOnly === true &&
     result.panels?.captureOpen === true &&
     result.navigateSwitchesHome === true &&
@@ -161,7 +161,7 @@ try {
     result.pagesRendered === true &&
     result.targets.some((url) => url.endsWith('/library.html')) &&
     result.targets.some((url) => url.endsWith('/tags.html')) &&
-    result.targets.some((url) => url.endsWith('/tasks.html'));
+    result.targets.some((url) => url.endsWith('/automations.html'));
 
   ws.close();
 } catch (error) {

@@ -66,6 +66,26 @@ describe('BrowserTabModel', () => {
     model.add({ id: 'pinned-agent', closable: false });
     expect(model.canClose('pinned-agent')).toBe(false);
   });
+
+  it('inserts behind an anchor tab', () => {
+    const model = setup();
+    model.add({ id: 'copy', closable: true }, 'page-1');
+    expect(model.list().map((tab) => tab.id)).toEqual(['page-1', 'copy', 'page-2', 'page-3']);
+  });
+
+  it('appends when the anchor is unknown or absent', () => {
+    const model = setup();
+    model.add({ id: 'copy', closable: true }, 'missing');
+    expect(model.list().map((tab) => tab.id)).toEqual(['page-1', 'page-2', 'page-3', 'copy']);
+    model.add({ id: 'tail', closable: true });
+    expect(model.list().map((tab) => tab.id)).toEqual([
+      'page-1',
+      'page-2',
+      'page-3',
+      'copy',
+      'tail',
+    ]);
+  });
 });
 
 describe('canCloseTab', () => {

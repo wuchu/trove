@@ -38,6 +38,8 @@
     "check:agent-panel": "pnpm check:renderer && electron scripts/check-agent-panel.cjs",
     "check:dock": "pnpm build && electron scripts/check-dock.cjs",
     "check:tabs": "pnpm build && electron scripts/check-tabs.cjs",
+    "check:tab-strip": "pnpm build && node scripts/check-tab-strip.mjs",
+    "check:capture-previews": "pnpm build && node scripts/check-capture-previews.mjs",
     "check:app-tabs": "pnpm build && node scripts/check-app-tabs.mjs",
     "check:omnibox": "pnpm build && node scripts/check-omnibox.mjs",
     "check:console-acceptance": "pnpm -w build:app && pnpm build && node scripts/check-console-acceptance.mjs",

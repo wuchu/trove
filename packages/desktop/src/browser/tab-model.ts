@@ -26,11 +26,18 @@ export class BrowserTabModel {
   private readonly records: TabRecord[] = [];
   private currentId: string | null = null;
 
-  add(record: TabRecord): void {
+  /**
+   * `afterId` places the record directly behind that tab rather than at the end
+   * of the strip, which duplicate-tab needs. An unknown anchor appends.
+   */
+  add(record: TabRecord, afterId?: string | null): void {
     if (this.records.some((item) => item.id === record.id)) {
       throw new Error(`Tab ${record.id} already exists`);
     }
-    this.records.push({ ...record, closable: record.closable });
+    const entry = { ...record, closable: record.closable };
+    const anchor = afterId ? this.records.findIndex((item) => item.id === afterId) : -1;
+    if (anchor < 0) this.records.push(entry);
+    else this.records.splice(anchor + 1, 0, entry);
     if (!this.currentId) this.currentId = record.id;
   }
 

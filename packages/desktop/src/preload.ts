@@ -53,6 +53,8 @@ import {
   type SitePermissionDecision,
   type ThemeStateInput,
   type ZoomState,
+  type CandidatePreviewInput,
+  type CandidatePreviewResult,
   type CaptureStateSnapshot,
   type MediaCandidate,
   type NavigationState,
@@ -68,6 +70,7 @@ import {
   type SectionId,
   type SectionState,
   type TabActionResult,
+  type TabFaviconResult,
   type TabsState,
   type WindowChromeState,
 } from './ipc/contract';
@@ -96,6 +99,8 @@ export const api = {
   captureScan: (tabId?: string) => ipcRenderer.invoke(IPC.captureScan, tabId),
   captureSaveCandidates: (candidates: MediaCandidate[], tabId?: string) =>
     ipcRenderer.invoke(IPC.captureSaveCandidates, candidates, tabId),
+  capturePreviewCandidate: (input: CandidatePreviewInput) =>
+    ipcRenderer.invoke(IPC.capturePreviewCandidate, input) as Promise<CandidatePreviewResult>,
   backendGetState: () => ipcRenderer.invoke(IPC.backendGetState) as Promise<BackendState | null>,
   backendGetInfo: () => ipcRenderer.invoke(IPC.backendGetInfo) as Promise<BackendInfo | null>,
   backendRequest: (method: string, params?: Record<string, unknown>) =>
@@ -113,8 +118,13 @@ export const api = {
     ipcRenderer.invoke(IPC.tabCreate, { url: url ?? null }) as Promise<TabActionResult>,
   tabClose: (tabId: string) =>
     ipcRenderer.invoke(IPC.tabClose, { tabId }) as Promise<TabActionResult>,
-  tabActivate: (tabId: string) =>
-    ipcRenderer.invoke(IPC.tabActivate, { tabId }) as Promise<TabActionResult>,
+  tabActivate: (tabId: string, focus = true) =>
+    ipcRenderer.invoke(IPC.tabActivate, { tabId, focus }) as Promise<TabActionResult>,
+  tabFavicon: (url: string) => ipcRenderer.invoke(IPC.tabFavicon, url) as Promise<TabFaviconResult>,
+  tabSetMuted: (tabId: string, muted: boolean) =>
+    ipcRenderer.invoke(IPC.tabSetMuted, { tabId, muted }) as Promise<TabActionResult>,
+  tabContextMenu: (tabId: string, x: number, y: number) =>
+    ipcRenderer.invoke(IPC.tabContextMenu, { tabId, x, y }) as Promise<TabActionResult>,
   permissionRespond: (id: string, allowed: boolean) =>
     ipcRenderer.invoke(IPC.permissionRespond, { id, allowed }) as Promise<{
       ok: boolean;

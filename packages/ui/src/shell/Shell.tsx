@@ -18,9 +18,7 @@ import {
   MessageOutlined,
   MoreOutlined,
   PictureOutlined,
-  PlusOutlined,
   ReloadOutlined,
-  RobotOutlined,
   ScheduleOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -33,7 +31,6 @@ import {
 import { Dropdown } from 'antd';
 import type {
   BackendState,
-  BrowserTabState,
   ConfirmRequestState,
   GlassState,
   LibraryToolbarState,
@@ -51,6 +48,7 @@ import { useDesktopEvent } from '../bridge/hooks';
 import { useI18n } from '../i18n';
 import { BackendNotice, shouldShowBackendNotice } from './BackendNotice';
 import { shouldApplyInlineCompletion, shouldKeepAddressDraft } from './omnibox-state';
+import { TabStrip } from './TabStrip';
 import { elideUrl } from './url-display';
 import type { MessageKey } from 'i18n';
 
@@ -484,11 +482,23 @@ export function Shell() {
     }
   }, [t]);
 
+  const muteBrowserTab = useCallback(
+    async (tabId: string, muted: boolean) => {
+      try {
+        const result = await api.tabSetMuted(tabId, muted);
+        if (!result?.ok) setShellError(result?.error || t('shell.tabMuteFailed'));
+      } catch (err) {
+        setShellError(errorText(err));
+      }
+    },
+    [t]
+  );
+
   const activateBrowserTab = useCallback(
-    async (tabId: string) => {
+    async (tabId: string, focus = true) => {
       setShellError('');
       try {
-        const result = await api.tabActivate(tabId);
+        const result = await api.tabActivate(tabId, focus);
         if (!result?.ok) {
           setShellError(result?.error || t('shell.tabActivateFailed'));
           return;
@@ -585,52 +595,21 @@ export function Shell() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const modifier = event.metaKey || event.ctrlKey;
-      if (event.key === 'Escape') {
-        if (document.activeElement === addressRef.current) return;
-        if (confirm || permissionQueue?.current) {
-          event.preventDefault();
-          void respond(false);
-          return;
-        }
-        if (findOpen) {
-          event.preventDefault();
-          closeFindBar();
-        }
+      if (event.key !== 'Escape') return;
+      if (document.activeElement === addressRef.current) return;
+      if (confirm || permissionQueue?.current) {
+        event.preventDefault();
+        void respond(false);
         return;
       }
-      if (!modifier || event.shiftKey || event.altKey) return;
-      const key = event.key.toLowerCase();
-      if (key === 't') {
+      if (findOpen) {
         event.preventDefault();
-        void createBrowserTab();
-      } else if (key === 'w') {
-        const active = tabs.tabs.find((tab) => tab.active);
-        if (active?.closable) {
-          event.preventDefault();
-          void closeBrowserTab(active.id);
-        }
-      } else if (key >= '1' && key <= '5') {
-        const target = ['home', 'library', 'tags', 'automations', 'settings'][Number(key) - 1];
-        if (target) {
-          event.preventDefault();
-          void activateSection(target);
-        }
+        closeFindBar();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    activateSection,
-    closeBrowserTab,
-    closeFindBar,
-    confirm,
-    createBrowserTab,
-    findOpen,
-    permissionQueue,
-    respond,
-    tabs.tabs,
-  ]);
+  }, [closeFindBar, confirm, findOpen, permissionQueue, respond]);
 
   const isHome = section.activeSection === 'home';
   const errorMessage = shellError || nav?.error || '';
@@ -997,73 +976,14 @@ export function Shell() {
       >
         <div id="titleband-reserve" aria-hidden="true" />
         {isHome ? (
-          <div id="tab-strip" className="tab-strip">
-            <div id="tab-list" className="tab-list" role="tablist">
-              {tabs.tabs.map((tab: BrowserTabState) => (
-                <div
-                  key={tab.id}
-                  className={[
-                    'tab',
-                    tab.active ? 'active' : '',
-                    tab.loading ? 'loading' : '',
-                    tab.error ? 'error' : '',
-                    tab.owner === 'agent' ? 'tab-ai' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  role="tab"
-                  aria-selected={tab.active}
-                  title={tab.url || tab.title}
-                  onClick={() => {
-                    if (!tab.active) void activateBrowserTab(tab.id);
-                  }}
-                  onAuxClick={(event) => {
-                    if (event.button === 1 && tab.closable) {
-                      event.preventDefault();
-                      void closeBrowserTab(tab.id);
-                    }
-                  }}
-                >
-                  <span className="tab-title">
-                    {tab.owner === 'agent' && (
-                      <RobotOutlined className="tab-agent" aria-hidden="true" />
-                    )}
-                    {tab.title || t('shell.newTab')}
-                  </span>
-                  {tab.capturing && (
-                    <span
-                      className="tab-capture-dot"
-                      title={t('shell.capturingThisTab')}
-                      aria-label={t('shell.capturingThisTab')}
-                    />
-                  )}
-                  {tab.closable && (
-                    <button
-                      type="button"
-                      className="tab-close"
-                      title={t('shell.closeTab')}
-                      aria-label={t('shell.closeTab')}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void closeBrowserTab(tab.id);
-                      }}
-                    >
-                      <CloseOutlined aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            <button
-              id="tab-new"
-              type="button"
-              title={t('shell.newTab')}
-              aria-label={t('shell.newTab')}
-              onClick={() => void createBrowserTab()}
-            >
-              <PlusOutlined aria-hidden="true" />
-            </button>
-          </div>
+          <TabStrip
+            tabs={tabs.tabs}
+            onActivate={(tabId, focus) => void activateBrowserTab(tabId, focus)}
+            onContextMenu={(tabId, x, y) => void api.tabContextMenu(tabId, x, y)}
+            onClose={(tabId) => void closeBrowserTab(tabId)}
+            onMute={(tabId, muted) => void muteBrowserTab(tabId, muted)}
+            onCreate={() => void createBrowserTab()}
+          />
         ) : (
           <div id="titleband-title">
             <h1 id="section-title">{sectionTitleFor(section.activeSection)}</h1>

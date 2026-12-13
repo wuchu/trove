@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaptureSessionSnapshot, TabsState } from '../src/bridge/types';
+import { makeTab } from './tab-state-fixture';
 
 type Listener<T> = (value: T) => void;
 
@@ -50,19 +51,15 @@ function snapshot(tabId: string, saved: number): CaptureSessionSnapshot {
 function tabs(activeTabId: string): TabsState {
   return {
     activeTabId,
-    tabs: ['tab-a', 'tab-b'].map((id) => ({
-      id,
-      title: id,
-      url: `https://example.com/${id}`,
-      loading: false,
-      canGoBack: false,
-      canGoForward: false,
-      error: null,
-      active: id === activeTabId,
-      closable: true,
-      owner: 'user' as const,
-      capturing: true,
-    })),
+    tabs: ['tab-a', 'tab-b'].map((id) =>
+      makeTab({
+        id,
+        title: id,
+        url: `https://example.com/${id}`,
+        active: id === activeTabId,
+        capturing: true,
+      })
+    ),
   };
 }
 
@@ -96,6 +93,11 @@ const api = {
     },
   })),
   captureSaveCandidates: vi.fn(async () => ({ ok: true, result: {} })),
+  capturePreviewCandidate: vi.fn(async () => ({
+    ok: true,
+    dataUrl: 'data:image/png;base64,AAAA',
+  })),
+  backendGetInfo: vi.fn(async () => ({ httpBaseUrl: 'http://localhost:18766' })),
 };
 
 let CapturePanel: typeof import('../src/capture/CapturePanel').CapturePanel;
@@ -162,6 +164,25 @@ beforeEach(() => {
     disconnect() {}
   }
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
+  class IntersectionObserverStub {
+    root = null;
+    rootMargin = '';
+    thresholds = [];
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      this.callback(
+        [{ isIntersecting: true, target } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver =
+    IntersectionObserverStub;
   snapshots.clear();
   snapshots.set('tab-a', snapshot('tab-a', 1));
   snapshots.set('tab-b', snapshot('tab-b', 9));

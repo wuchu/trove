@@ -33,6 +33,8 @@ import type {
   BackendInfo,
   BackendRequestResult,
   BackendState,
+  CandidatePreviewInput,
+  CandidatePreviewResult,
   CaptureSessionSnapshot,
   CaptureStateSnapshot,
   ChatDock,
@@ -92,6 +94,7 @@ import type {
   SkillsEventPayload,
   ZoomState,
   BrowserTabState,
+  TabFaviconResult,
   WindowChromeState,
 } from 'desktop/ipc/contract';
 
@@ -130,6 +133,8 @@ export type {
   BackendInfo,
   BackendRequestResult,
   BackendState,
+  CandidatePreviewInput,
+  CandidatePreviewResult,
   CaptureSessionSnapshot,
   CaptureStateSnapshot,
   ChatDock,
@@ -189,6 +194,7 @@ export type {
   SkillsEventPayload,
   ZoomState,
   BrowserTabState,
+  TabFaviconResult,
   WindowChromeState,
 };
 
@@ -274,6 +280,7 @@ export interface DesktopApi {
   captureGetState(tabId?: string): Promise<CaptureStateSnapshot | null>;
   captureScan(tabId?: string): Promise<CaptureScanResult>;
   captureSaveCandidates(candidates: unknown[], tabId?: string): Promise<CaptureSaveResult>;
+  capturePreviewCandidate(input: CandidatePreviewInput): Promise<CandidatePreviewResult>;
 
   backendGetState(): Promise<BackendState | null>;
   backendGetInfo(): Promise<BackendInfo | null>;
@@ -287,7 +294,10 @@ export interface DesktopApi {
   tabsGetState(): Promise<TabsState>;
   tabCreate(url?: string | null): Promise<TabActionResult>;
   tabClose(tabId: string): Promise<TabActionResult>;
-  tabActivate(tabId: string): Promise<TabActionResult>;
+  tabActivate(tabId: string, focus?: boolean): Promise<TabActionResult>;
+  tabFavicon(url: string): Promise<TabFaviconResult>;
+  tabSetMuted(tabId: string, muted: boolean): Promise<TabActionResult>;
+  tabContextMenu(tabId: string, x: number, y: number): Promise<TabActionResult>;
 
   permissionRespond(id: string, allowed: boolean): Promise<IpcResult>;
   permissionDecisionsList(): Promise<{

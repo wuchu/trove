@@ -76,6 +76,46 @@ cd packages/desktop
 - [x] Diagnostic redaction: URLs lose query/fragment; cookie/auth headers and
       password/token keys are replaced in session events, backend events, and logs
 
+## Tab strip (change `tab-strip-foundation-and-identity`, 2026-12-13)
+
+Automated:
+
+```bash
+pnpm --filter desktop check:tabs       # tab model, identity state, favicon probe,
+                                       # audio/mute, late icon, overlay order, menu wiring
+pnpm --filter desktop check:tab-strip  # built app in the development profile against a
+                                       # temporary local TLS fixture and temp BMR_HOME
+```
+
+- [x] The identity state reaches the chrome view: every tab carries `faviconUrl`,
+      `audible`, `muted`, `secure`, and `pendingUrl`
+- [x] A declared favicon reaches the strip: the state carries the declared URL and the
+      active tab renders the resolved PNG (`data:image/png;base64,…`) on a secure page
+- [x] No declared icon: Chromium's implicit `/favicon.ico` probe resolves to nothing and the
+      strip renders the domain tile (`1`, stable hue) instead
+- [x] An `http:` page shows the non-secure marker instead of the favicon/tile
+- [x] A slow navigation shows the spinner in the identity slot and publishes the in-flight
+      URL as `pendingUrl` until the load finishes
+- [x] WebAudio playback marks the tab audible and the audio control appears on the
+      background tab; muting and unmuting from the strip leave `activeTabId` unchanged
+- [x] Widths: 1 tab = 230 px (cap), 6 tabs = 184 px each with no scroll, 21 tabs = 96 px
+      each (floor) with a horizontally scrollable list
+- [x] Motion: `animationName` is `tab-enter`; hover/active transitions cover
+      `background-color` and `color`; emulated `prefers-reduced-motion` disables the enter
+      animation
+- [x] Glass: `body.window-glass` matches `getGlass().active`, and emulated
+      `prefers-reduced-transparency: reduce` switches the chrome bands to the opaque tint
+- [x] `tabContextMenu` is accepted from the trusted chrome view for a background tab
+- [x] Real application-menu actions in the running app: `Cmd+W` closed only the active tab
+      while the window stayed alive, `Cmd+Shift+T` restored that tab as a new active tab,
+      `Cmd+3` jumped to position 3, and `Cmd+T` added a tab
+
+Native key-equivalent dispatch is Electron's menu layer; CDP-injected keys do not reach it.
+Registration is covered structurally by `check:tabs` against the real `Menu` template: one
+owner each for `CmdOrCtrl+T`, `CmdOrCtrl+Shift+T`, `CmdOrCtrl+Shift+D`, `CmdOrCtrl+1..8`,
+`CmdOrCtrl+9`, `Control+Tab`, `Control+Shift+Tab`; exactly one `CmdOrCtrl+W` that calls
+close-tab (not close-window); a distinct `CmdOrCtrl+Shift+W`; and no `role: 'close'` item.
+
 ## Notes
 
 - Track pairing key: page URL + start-time window (10 s), with a 30 s unpaired

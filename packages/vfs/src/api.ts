@@ -30,6 +30,7 @@ import {
 } from './sqlite';
 import { BlobStorage, calculateHash, getMimeTypeFromExtension } from './blob';
 import {
+  BlobNotFoundError,
   ThumbnailStorage,
   ThumbnailSize,
   getDecodableImageMimeTypes as readDecodableImageMimeTypes,
@@ -148,6 +149,7 @@ export class VFSAPI {
   private ingestHook?: (result: SaveFileResult) => void;
   private purgeHook?: (hash: string, metadata: FileMetadata) => void | Promise<void>;
   private restoreHook?: (hash: string) => void | Promise<void>;
+  private missingBlobWarnings = new Set<string>();
 
   constructor(
     db: SQLiteDatabase,
@@ -630,6 +632,10 @@ export class VFSAPI {
         mimeType: 'image/jpeg',
       };
     } catch (error) {
+      if (error instanceof BlobNotFoundError) {
+        if (this.missingBlobWarnings.has(error.hash)) return null;
+        this.missingBlobWarnings.add(error.hash);
+      }
       console.warn(
         `[VFSAPI] Thumbnail generation failed for ${hash}:`,
         error instanceof Error ? error.message : error

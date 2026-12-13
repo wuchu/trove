@@ -115,7 +115,7 @@ async function main(): Promise<void> {
     workspacePath,
     storageInfo.custom ? { blobRoot: storageInfo.path } : {}
   );
-  const thumbnailStorage = new ThumbnailStorage(workspacePath);
+  const thumbnailStorage = new ThumbnailStorage(workspacePath, { blobsPath: storageInfo.path });
   const api = new VFSAPI(db, blobStorage, thumbnailStorage, workspacePath);
   const events = new EventBus();
   const vision = new VisionClient({

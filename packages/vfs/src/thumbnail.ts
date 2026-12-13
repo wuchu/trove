@@ -83,13 +83,29 @@ export function getDecodableImageMimeTypes(): string[] {
 /**
  * Thumbnail storage class
  */
+/**
+ * Raised when a thumbnail cannot be produced because the source blob is gone.
+ * Callers may suppress repeat logging for the same hash.
+ */
+export class BlobNotFoundError extends Error {
+  readonly hash: string;
+
+  constructor(hash: string) {
+    super(`Blob not found: ${hash}`);
+    this.name = 'BlobNotFoundError';
+    this.hash = hash;
+  }
+}
+
 export class ThumbnailStorage {
   private thumbnailsPath: string;
   private blobsPath: string;
 
-  constructor(workspacePath: string) {
+  constructor(workspacePath: string, options: { blobsPath?: string } = {}) {
     this.thumbnailsPath = path.join(workspacePath, 'thumbnails');
-    this.blobsPath = path.join(workspacePath, 'blobs');
+    // The blob root can differ from the workspace when media storage is
+    // configured to a custom directory; callers must pass it explicitly.
+    this.blobsPath = options.blobsPath ?? path.join(workspacePath, 'blobs');
   }
 
   /**
@@ -227,15 +243,17 @@ export class ThumbnailStorage {
     mimeType: string,
     size: ThumbnailSize
   ): Promise<Buffer> {
+    // Serve the cached thumbnail first: the source blob may have been removed
+    // while the index entry and its thumbnail survived, and the cache is still
+    // valid for display.
+    if (this.thumbnailExists(hash, size)) {
+      return this.getThumbnail(hash, size)!;
+    }
+
     const blobPath = path.join(this.blobsPath, `${hash}.${ext}`);
 
     if (!fs.existsSync(blobPath)) {
-      throw new Error(`Blob not found: ${hash}`);
-    }
-
-    // Check if thumbnail already exists
-    if (this.thumbnailExists(hash, size)) {
-      return this.getThumbnail(hash, size)!;
+      throw new BlobNotFoundError(hash);
     }
 
     // Generate based on type

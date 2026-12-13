@@ -908,4 +908,37 @@ describe('VFSAPI', () => {
       expect(result?.mimeType).toBe('image/jpeg');
     });
   });
+  describe('VFSAPI thumbnail failures', () => {
+    it('logs a missing blob once and returns null for repeat requests', async () => {
+      const buffer = Buffer.from('missing-blob-image');
+      const saved = api.saveFile({ buffer, mimeType: 'image/jpeg' });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        fs.rmSync(path.join(testWorkspace, 'blobs', `${saved.hash}.jpg`), { force: true });
+
+        await expect(api.getThumbnail({ hash: saved.hash })).resolves.toBeNull();
+        await expect(api.getThumbnail({ hash: saved.hash })).resolves.toBeNull();
+
+        const missingBlobWarns = warn.mock.calls.filter((call) =>
+          String(call[1] ?? '').includes(`Blob not found: ${saved.hash}`)
+        );
+        expect(missingBlobWarns).toHaveLength(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('serves a cached thumbnail after the blob disappears', async () => {
+      const buffer = Buffer.from('cached-thumb-source');
+      const saved = api.saveFile({ buffer, mimeType: 'image/jpeg' });
+      const cached = Buffer.from('cached');
+      const thumbnailPath = thumbnailStorage.getThumbnailPath(saved.hash, 'medium');
+      fs.mkdirSync(path.dirname(thumbnailPath), { recursive: true });
+      fs.writeFileSync(thumbnailPath, cached);
+      fs.rmSync(path.join(testWorkspace, 'blobs', `${saved.hash}.jpg`), { force: true });
+
+      const result = await api.getThumbnail({ hash: saved.hash });
+      expect(result?.buffer).toEqual(cached);
+    });
+  });
 });

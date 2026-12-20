@@ -466,6 +466,8 @@ export class ChatWindowHost {
 
     this.chatWindow = win;
     this.chatView = view;
+    // The whole Copilot window shares the main chrome's clear material; the
+    // renderer paints the shared panel tint over it.
     this.glassController =
       this.glassBackend === 'liquid' ? createGlassController(win, this.glassTint) : null;
     this.syncGlass();

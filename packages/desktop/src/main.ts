@@ -24,7 +24,9 @@ import type {
   IpcMainInvokeEvent,
   MenuItemConstructorOptions,
   NativeImage,
+  Session,
   WebContents,
+  WebFrameMain,
 } from 'electron';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -34,6 +36,8 @@ import {
   computeLayout,
   computeOmniboxOverlayRect,
   computePermissionBubbleRect,
+  computeToolsMenuRect,
+  normalizeCapturePanelWidth,
   OMNIBOX_MAX_ROWS,
   resolveChatDock,
 } from './window/layout';
@@ -57,10 +61,10 @@ import {
   EVENTS,
   IPC,
   isSearchEngineId,
-  isVideoMode,
   normalizeNavigationUrl,
-  sanitizeCandidatePreviewInput,
-  sanitizeCandidates,
+  normalizeToolsMenuAction,
+  normalizeToolsMenuStateInput,
+  sanitizeHoverPreviewInput,
   type AgentConfigResult,
   type AgentConfigSnapshot,
   type AgentProviderDraft,
@@ -82,6 +86,10 @@ import {
   type DiagnosticsReport,
   type GlassBackend,
   type GlassState,
+  type KeychainAutofillLabels,
+  type KeychainAutofillState,
+  type KeychainFillListResult,
+  type KeychainFillResult,
   type OmniboxRect,
   type OmniboxResults,
   type OmniboxSuggestion,
@@ -95,6 +103,8 @@ import {
   type TabActionResult,
   type TabsState,
   type ThemeMode,
+  type ToolsMenuAction,
+  type ToolsMenuSnapshot,
   type ToolCatalogSnapshot,
   type SkillCatalog,
   type ZoomState,
@@ -107,6 +117,9 @@ import { ReopenStack } from './browser/reopen-stack';
 import { FaviconCache, pickFaviconCandidate } from './browser/favicon';
 import { createTabIdentityIpcHandlers } from './browser/tab-identity-ipc';
 import { permissionInputAction, resolvePermissionBubbleView } from './browser/permission-bubble';
+import { isPageUserInput, omniboxFocusAction } from './browser/omnibox-session';
+import { normalizePasteAndGo } from './browser/omnibox-menu';
+import { mergeNavigationState, navigationStateChanged } from './browser/navigation-state';
 import { fetchFaviconDataUrl } from './browser/favicon-fetch';
 import {
   isHttpUrl,
@@ -115,6 +128,7 @@ import {
   type OmniboxTarget,
 } from './browser/omnibox';
 import { rankOmniboxSuggestions, type OmniboxTabCandidate } from './browser/omnibox-suggestions';
+import { loadNativeOmnibox, type NativeOmniboxAddon } from './browser/native-omnibox';
 import { HistoryStore, type HistoryEntry } from './browser/history-store';
 import {
   DEFAULT_SEARCH_ENGINE,
@@ -150,7 +164,13 @@ import { CaptureManager } from './capture/capture-manager';
 import { FileCaptureSink, VfsCaptureSink } from './capture/sink';
 import { FfmpegMuxer } from './capture/mux';
 import { createLocalCaptureTarget } from './capture/local-target';
-import { candidatePreviewService } from './capture/preview';
+import { buildHoverPreviewHtml } from './capture/hover-preview';
+import { installPortraitViewer } from './capture/portrait-viewer';
+import {
+  buildPointerMediaScript,
+  pickPointerMedia,
+  type PointerMediaProbe,
+} from './capture/pointer-media';
 import type { CaptureTarget } from './capture/target';
 import { BackendManager } from './backend';
 import { AgentRunStore } from './agent/run-store';
@@ -222,7 +242,7 @@ import { createWebContentsBrowserPage } from './agent/tools/web-contents-page';
 import { createMediaTools, PROCESS_MEDIA_TOOL_MANIFEST } from './agent/tools/media-tools';
 import { createWebContentsMediaPage } from './agent/tools/web-contents-media-page';
 import { createWebContentsSignInPage } from './agent/tools/web-contents-signin-page';
-import type { MediaCandidate, VideoMode } from './capture/types';
+import type { CaptureHoverPreviewInput, MediaCandidate } from './capture/types';
 import { redactText } from './diagnostics/redact';
 import {
   configureCrashLog,
@@ -255,9 +275,20 @@ import {
 } from './permissions';
 import { ChatWindowHost, type ChatPresentation } from './chat-host/chat-window';
 import { windowOrderBackend } from './window/window-order';
+import { isLiveWindow, isViewAttachedTo, runTeardownStep } from './window/teardown';
 import { installApplicationMenu } from './menu';
 import { getNativeLocale, nt, setNativeLocale } from './native-i18n';
 import { localeFromHost, type MessageKey } from 'i18n';
+import { AccountIndex } from './credentials/account-index';
+import { parseHttpsHost, keychainServersForHost } from './credentials/host-match';
+import { keychainFillEligible, mergeAccountCandidates } from './credentials/menu';
+import { resolveKeychainRequest } from './credentials/request-gate';
+import {
+  keychainAutofillAvailable,
+  readInternetPassword,
+  type KeychainFailureReason,
+} from './credentials/keychain';
+import { executeCredentialFill, probeFormUsername } from './credentials/fill';
 import { prepareDesktopUserData, resolveDesktopProfile } from './profile';
 
 const DESKTOP_PROFILE = resolveDesktopProfile({ env: process.env, isPackaged: app.isPackaged });
@@ -379,6 +410,7 @@ const RENDERER_PAGE = 'index.html';
 const CAPTURE_PANEL_PAGE = 'capture.html';
 const OMNIBOX_PAGE = 'omnibox.html';
 const PERMISSION_BUBBLE_PAGE = 'permission-bubble.html';
+const TOOLS_MENU_PAGE = 'tools-menu.html';
 const CHAT_PAGE = 'chat.html';
 const START_PAGE = 'static/start.html';
 const ERROR_PAGE = 'static/error.html';
@@ -515,6 +547,9 @@ let backdropView: View | null = null;
 let chromeView: WebContentsView | null = null;
 let captureView: WebContentsView | null = null;
 let captureViewAttached = false;
+let hoverPreviewView: WebContentsView | null = null;
+let hoverPreviewSession: Session | null = null;
+let hoverPreviewHtml = '';
 let omniboxView: WebContentsView | null = null;
 let omniboxViewAttached = false;
 let permissionBubbleView: WebContentsView | null = null;
@@ -525,7 +560,6 @@ let permissionBubbleHeight = 0;
 let permissionBubbleDismissedId: string | null = null;
 let permissionBubbleForcedId: string | null = null;
 let permissionBubbleStateKey = '';
-let permissionBubbleCurrentState: PermissionBubbleState | null = null;
 let permissionAddressFocused = false;
 let permissionInputGuard: {
   contents: WebContents;
@@ -539,6 +573,9 @@ const glassSupport = probeGlassSupport();
 let omniboxReady = false;
 let omniboxRect: OmniboxRect | null = null;
 let omniboxSuggestions: OmniboxSuggestion[] = [];
+let nativeOmnibox: NativeOmniboxAddon | null = null;
+let omniboxStripId: number | null = null;
+let omniboxNativeShown = false;
 let omniboxInline: string | null = null;
 let omniboxSelectedIndex = -1;
 let lastOmniboxQuery = '';
@@ -550,6 +587,33 @@ let ipcRegistered = false;
 let captureManager: CaptureManager | null = null;
 const capturingTabs = new Set<string>();
 let chromePopoverOpen = false;
+let toolsMenuView: WebContentsView | null = null;
+let toolsMenuViewAttached = false;
+let toolsMenuReady = false;
+let toolsMenuOpen = false;
+let toolsMenuSnapshot: ToolsMenuSnapshot | null = null;
+let toolsMenuInputGuard: {
+  contents: WebContents;
+  keyHandler: (event: ElectronEvent, input: ElectronInput) => void;
+  pointerHandler: (event: ElectronEvent, input: ElectronInputEvent) => void;
+} | null = null;
+
+/**
+ * Install (or refresh labels of) the in-page portrait viewer sentinel in a
+ * browsing tab. The script is idempotent and dormant until the user hovers
+ * eligible portrait media, so it is safe to install on every http(s) page.
+ */
+function installPortraitViewerTab(tab: TabRuntime): void {
+  if (tab.kind !== 'page' || tab.loadingErrorPage) return;
+  const contents = tab.view.webContents;
+  if (contents.isDestroyed()) return;
+  const url = contents.getURL();
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return;
+  installPortraitViewer(contents, {
+    entry: nt('viewer.rotateEntry'),
+    exit: nt('viewer.exitImmersive'),
+  });
+}
 
 function captureTabIdFrom(raw: unknown): string | null {
   if (raw === undefined || raw === null) return activeTab()?.id ?? null;
@@ -575,19 +639,17 @@ async function syncCaptureConfigFromApp(): Promise<void> {
       ? config.enabledVideoTypes.filter((item): item is string => typeof item === 'string')
       : [];
     if (types.length > 0) captureManager.setEnabledVideoTypes(types);
-    if (typeof config.videoAssemblyFillGaps === 'boolean') {
-      captureManager.setGapFillDefault(config.videoAssemblyFillGaps);
-    }
-    if (isVideoMode(config.videoCaptureMode)) {
-      const byHost: Record<string, VideoMode> = {};
-      const rawByHost = config.videoCaptureModeByHost;
-      if (rawByHost && typeof rawByHost === 'object' && !Array.isArray(rawByHost)) {
-        for (const [host, mode] of Object.entries(rawByHost as Record<string, unknown>)) {
-          if (typeof mode === 'string' && isVideoMode(mode)) byHost[host] = mode;
-        }
+    const rawByHost = config.videoCaptureByHost;
+    const byHost: Record<string, { mode: 'buffer-only' | 're-download'; fillGaps: boolean }> = {};
+    if (rawByHost && typeof rawByHost === 'object' && !Array.isArray(rawByHost)) {
+      for (const [host, rawEntry] of Object.entries(rawByHost as Record<string, unknown>)) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+        const entry = rawEntry as Record<string, unknown>;
+        if (entry.mode !== 'buffer-only' && entry.mode !== 're-download') continue;
+        byHost[host] = { mode: entry.mode, fillGaps: entry.fillGaps === true };
       }
-      captureManager.setVideoModeDefaults(config.videoCaptureMode, byHost);
     }
+    captureManager.setVideoCaptureByHost(byHost);
     captureManager.setSizeLimits({
       maxImageBytes: typeof config.maxFileSize === 'number' ? config.maxFileSize : undefined,
       maxVideoBytes: typeof config.maxVideoSize === 'number' ? config.maxVideoSize : undefined,
@@ -601,6 +663,9 @@ let backendManager: BackendManager | null = null;
 let agentProfile: AgentProfile = 'shared';
 let agentPartition = SHARED_PARTITION;
 let quitting = false;
+// Set as the first act of will-quit: async WebContents teardown events may still
+// arrive afterwards, and the stores they read are already closed by then.
+let publishQuiesced = false;
 let agentRunStore: AgentRunStore | null = null;
 let agentRunManager: AgentRunManager | null = null;
 let chatStore: ChatStore | null = null;
@@ -629,9 +694,11 @@ let appPreferences: AppPreferences = {
   chatSelection: null,
   chatPermissionMode: 'auto',
   captureOpen: false,
+  capturePanelWidth: 320,
   searchEngine: DEFAULT_SEARCH_ENGINE,
   themeMode: 'system',
   language: null,
+  keychainAutofill: false,
   disabledTools: [],
   disabledSkills: [],
   automationSeedVersion: 0,
@@ -665,6 +732,26 @@ const tabModel = new BrowserTabModel();
 const tabRuntime = new Map<string, TabRuntime>();
 const faviconCache = new FaviconCache(fetchFaviconDataUrl);
 const reopenStack = new ReopenStack();
+let accountIndex: AccountIndex | null = null;
+
+function credentialsIndex(): AccountIndex {
+  if (!accountIndex) {
+    accountIndex = new AccountIndex(
+      path.join(app.getPath('userData'), 'keychain-autofill-index.json')
+    );
+  }
+  return accountIndex;
+}
+
+const KEYCHAIN_TEST_PATH =
+  DESKTOP_PROFILE.profile === 'production' ? null : process.env.TROVE_KEYCHAIN_PATH?.trim() || null;
+
+function readKeychainCredential(
+  server: string,
+  account: string
+): ReturnType<typeof readInternetPassword> {
+  return readInternetPassword({ server, account, keychainPath: KEYCHAIN_TEST_PATH ?? undefined });
+}
 let sessionReady = false;
 let sessionSaveTimer: NodeJS.Timeout | null = null;
 let rememberedWindowState: WindowState | null = null;
@@ -675,6 +762,7 @@ let state: NavigationState = {
   url: 'about:blank',
   title: APP_DISPLAY_NAME,
   loading: false,
+  loadProgress: 0,
   canGoBack: false,
   canGoForward: false,
   error: null,
@@ -779,7 +867,10 @@ function tabClosable(tab: TabRuntime): boolean {
 }
 
 function publishState(patch: Partial<NavigationState>): void {
-  state = { ...state, ...patch };
+  if (publishQuiesced) return;
+  const next = mergeNavigationState(state, patch);
+  if (!navigationStateChanged(state, next)) return;
+  state = next;
   chromeView?.webContents.send(EVENTS.state, state);
   publishTabs();
 }
@@ -832,7 +923,9 @@ function tabState(): TabsState {
       active: record.id === activeId,
       closable: tabClosable(runtime),
       owner: runtime.owner,
-      capturing: internal ? false : (captureManager?.isCapturing(record.id) ?? false),
+      capturing: internal
+        ? false
+        : capturingTabs.has(record.id) || (captureManager?.isCapturing(record.id) ?? false),
       faviconUrl: internal ? null : runtime.faviconUrl,
       audible: runtime.audible,
       muted: runtime.muted,
@@ -844,6 +937,7 @@ function tabState(): TabsState {
 }
 
 function publishTabs(): TabsState {
+  if (publishQuiesced) return { tabs: [], activeTabId: null };
   const tabs = tabState();
   chromeView?.webContents.send(EVENTS.tabs, tabs);
   if (chatStore) broadcastCopilot();
@@ -961,7 +1055,10 @@ function trackNormalWindowGeometry(): void {
 }
 
 function broadcastToUi(channel: string, payload: unknown): void {
-  chromeView?.webContents.send(channel, payload);
+  if (publishQuiesced) return;
+  if (chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.send(channel, payload);
+  }
   if (captureView && !captureView.webContents.isDestroyed()) {
     captureView.webContents.send(channel, payload);
   }
@@ -1339,7 +1436,7 @@ function isChatPermissionMode(value: unknown): value is ChatPermissionMode {
 }
 
 function broadcastCopilot(): void {
-  if (!chatStore) return;
+  if (!chatStore || publishQuiesced) return;
   broadcastToChat(EVENTS.copilot, copilotState());
 }
 
@@ -1439,9 +1536,11 @@ function loadAppPreferences(): AppPreferences {
         ? raw.chatPermissionMode
         : 'auto',
       captureOpen: raw.captureOpen === true,
+      capturePanelWidth: normalizeCapturePanelWidth(raw.capturePanelWidth),
       searchEngine: normalizeSearchEngine(raw.searchEngine),
       themeMode: normalizeThemeMode(raw.themeMode),
       language: raw.language === 'en' || raw.language === 'zh-CN' ? raw.language : null,
+      keychainAutofill: raw.keychainAutofill === true,
       disabledTools: normalizeDisabledTools(raw.disabledTools),
       disabledSkills: sanitizeDisabledSkillNames(raw.disabledSkills),
       automationSeedVersion:
@@ -1461,9 +1560,11 @@ function loadAppPreferences(): AppPreferences {
       chatSelection: null,
       chatPermissionMode: 'auto',
       captureOpen: false,
+      capturePanelWidth: 320,
       searchEngine: DEFAULT_SEARCH_ENGINE,
       themeMode: 'system',
       language: null,
+      keychainAutofill: false,
       disabledTools: [],
       disabledSkills: [],
       automationSeedVersion: 0,
@@ -1534,6 +1635,9 @@ function broadcastGlass(): void {
   if (omniboxView && !omniboxView.webContents.isDestroyed()) {
     omniboxView.webContents.send(EVENTS.glass, state);
   }
+  if (toolsMenuView && !toolsMenuView.webContents.isDestroyed()) {
+    toolsMenuView.webContents.send(EVENTS.glass, state);
+  }
 }
 
 /** Glass needs a transparent window; fullscreen swaps back to an opaque canvas. */
@@ -1552,6 +1656,8 @@ function applyGlassWindowMode(): void {
     mainGlass?.clear();
   }
   chatSidecar?.setBackgroundColor(state.active ? '#00000000' : THEME_WINDOW_BACKGROUNDS[resolved]);
+  // The single window pane must show through the Capture and chat columns.
+  backdropView?.setBackgroundColor(state.active ? '#00000000' : THEME_WINDOW_BACKGROUNDS[resolved]);
   broadcastGlass();
   layout();
 }
@@ -1561,7 +1667,7 @@ function applyWindowTheme(resolved: ResolvedTheme): void {
   if (win && !win.isDestroyed()) {
     win.setBackgroundColor(state.active ? '#00000000' : THEME_WINDOW_BACKGROUNDS[resolved]);
   }
-  backdropView?.setBackgroundColor(THEME_WINDOW_BACKGROUNDS[resolved]);
+  backdropView?.setBackgroundColor(state.active ? '#00000000' : THEME_WINDOW_BACKGROUNDS[resolved]);
   chatSidecar?.setBackgroundColor(state.active ? '#00000000' : THEME_WINDOW_BACKGROUNDS[resolved]);
   mainGlass?.setTint(glassTint(resolved));
   chatSidecar?.setGlassTint(glassTint(resolved));
@@ -1584,12 +1690,13 @@ function broadcastPanels(): void {
 }
 
 function resolveChatPresentation(): ChatPresentation {
-  if (!win || !panelState.chatOpen) return 'off';
-  const bounds = win.getBounds();
+  const w = liveWindow();
+  if (!w || !panelState.chatOpen) return 'off';
+  const bounds = w.getBounds();
   const display = screen.getDisplayMatching(bounds);
   return resolveChatDock({
     nativeAvailable: windowOrderBackend().mode === 'native',
-    fullscreen: win.isFullScreen(),
+    fullscreen: w.isFullScreen(),
     spaceRight: display.workArea.x + display.workArea.width - (bounds.x + bounds.width),
   });
 }
@@ -1648,6 +1755,18 @@ function setPanelOpen(panel: 'chat' | 'capture', open: boolean): PanelState {
   return panelState;
 }
 
+/** Store the preferred Capture panel width; the effective width is clamped at layout time. */
+function setCapturePanelWidth(width: number, commit: boolean): number {
+  const next = normalizeCapturePanelWidth(width);
+  const changed = appPreferences.capturePanelWidth !== next;
+  if (changed) {
+    appPreferences = { ...appPreferences, capturePanelWidth: next };
+    layout();
+  }
+  if (commit) persistAppPreferences();
+  return next;
+}
+
 function setLaunchAtLogin(enabled: boolean): AppPreferences {
   const previous = appPreferences;
   appPreferences = { ...appPreferences, launchAtLogin: enabled };
@@ -1661,9 +1780,10 @@ function setLaunchAtLogin(enabled: boolean): AppPreferences {
 }
 
 function showMainWindow(): void {
-  if (!win) return;
-  win.show();
-  win.focus();
+  const w = liveWindow();
+  if (!w) return;
+  w.show();
+  w.focus();
 }
 
 function trayIcon(): NativeImage {
@@ -1812,9 +1932,10 @@ const permissionQueues = new Map<string, PermissionQueue>();
 let sharedPermissionStore: PermissionDecisionStore | null = null;
 
 function bringChromeToFront(): void {
-  if (!win || !chromeView) return;
-  hideOmniboxOverlay();
-  win.contentView.addChildView(chromeView);
+  const w = liveWindow();
+  if (!w || !chromeView) return;
+  endOmniboxSession();
+  w.contentView.addChildView(chromeView);
 }
 
 function aggregatePermissionRequests(): PermissionRequestState[] {
@@ -1914,8 +2035,7 @@ function ensurePermissionBubbleView(): WebContentsView | null {
   permissionBubbleReady = false;
   view.webContents.on('did-finish-load', () => {
     permissionBubbleReady = true;
-    if (!permissionBubbleAttached || !permissionBubbleCurrentState) return;
-    view.webContents.send(EVENTS.permissionBubbleState, permissionBubbleCurrentState);
+    updatePermissionBubble();
   });
   void loadUiPage(view.webContents, PERMISSION_BUBBLE_PAGE).catch((error) => {
     console.warn('[permission-bubble] failed to load:', redactText(String(error)));
@@ -1961,24 +2081,37 @@ function positionPermissionBubble(): void {
 }
 
 function showPermissionBubble(): boolean {
-  if (!win) return false;
+  const w = liveWindow();
+  if (!w) return false;
   const view = ensurePermissionBubbleView();
   if (!view) return false;
   if (!permissionBubbleBounds()) return false;
   if (!permissionBubbleAttached) {
-    win.contentView.addChildView(view);
+    w.contentView.addChildView(view);
     permissionBubbleAttached = true;
   }
   positionPermissionBubble();
-  const children = win.contentView.children;
-  if (children[children.length - 1] !== view) win.contentView.addChildView(view);
+  const children = w.contentView.children;
+  if (children[children.length - 1] !== view) w.contentView.addChildView(view);
   view.setVisible(true);
+  // Suggestions own the top overlay slot: a bubble anchored below the address
+  // field must never cover an open suggestion list.
+  if (omniboxViewAttached) raiseOmniboxOverlay();
   return true;
 }
 
 function hidePermissionBubble(): void {
   if (permissionBubbleView && !permissionBubbleView.webContents.isDestroyed()) {
     permissionBubbleView.setVisible(false);
+    const w = liveWindow();
+    if (w && permissionBubbleAttached) {
+      try {
+        w.contentView.removeChildView(permissionBubbleView);
+      } catch {
+        // View was not attached.
+      }
+      permissionBubbleAttached = false;
+    }
   }
   releasePermissionInputGuard();
 }
@@ -1990,27 +2123,28 @@ function updatePermissionBubble(): void {
     requests: aggregatePermissionRequests(),
     dismissedRequestId: permissionBubbleDismissedId,
     forcedRequestId: permissionBubbleForcedId,
-    addressFocused: permissionAddressFocused,
+    addressFocused: permissionAddressFocused || omniboxSessionActive,
     chromePopoverOpen,
     confirmOpen: pendingConfirmations.size > 0,
   });
 
   if (!decision.visible || !decision.request) {
     permissionBubbleStateKey = '';
-    permissionBubbleCurrentState = null;
     hidePermissionBubble();
     return;
   }
 
   const key = `${decision.request.id}|${decision.pending}`;
   const state: PermissionBubbleState = { request: decision.request, pending: decision.pending };
-  permissionBubbleCurrentState = state;
-  if (key !== permissionBubbleStateKey) {
+  if (permissionBubbleReady && permissionBubbleView && key !== permissionBubbleStateKey) {
     permissionBubbleStateKey = key;
-    if (permissionBubbleReady && permissionBubbleView) {
-      permissionBubbleView.webContents.send(EVENTS.permissionBubbleState, state);
-    }
+    permissionBubbleView.webContents.send(EVENTS.permissionBubbleState, state);
   }
+  // A bubble that has not finished loading would be an invisible click blocker,
+  // so create the view first (the load completion re-runs this update) and only
+  // then decide whether it may be shown.
+  if (!ensurePermissionBubbleView()) return;
+  if (!permissionBubbleReady) return;
   if (!showPermissionBubble()) {
     permissionBubbleStateKey = '';
     return;
@@ -2119,15 +2253,18 @@ function publishActiveTabState(tab: TabRuntime): void {
       url: tab.lastFailedUrl,
       error: tab.error,
       loading: false,
+      loadProgress: 0,
     });
     return;
   }
   const contents = tab.view.webContents;
+  const loading = contents.isLoading();
   publishState({
     view: 'page',
     url: displayUrl(contents),
     title: contents.getTitle() || state.title,
-    loading: contents.isLoading(),
+    loading,
+    loadProgress: loading ? 0.08 : 0,
     canGoBack: contents.navigationHistory.canGoBack(),
     canGoForward: contents.navigationHistory.canGoForward(),
     error: tab.error,
@@ -2148,6 +2285,9 @@ function ensureCaptureView(): WebContentsView | null {
     },
   });
   hardenChromeView(view);
+  // The panel page paints its own surface; transparency lets the native
+  // capture glass region show through while glass is active.
+  view.setBackgroundColor('#00000000');
   captureView = view;
   captureViewAttached = false;
   void loadUiPage(view.webContents, CAPTURE_PANEL_PAGE).catch((error) => {
@@ -2157,16 +2297,19 @@ function ensureCaptureView(): WebContentsView | null {
 }
 
 function layoutCapturePanel(size: { width: number; height: number }): void {
-  if (!win) return;
+  const w = liveWindow();
+  if (!w) return;
   const rect = computeCapturePanel(size, {
     chatDock: resolveChatPresentation(),
     captureOpen: panelState.captureOpen,
+    captureWidth: appPreferences.capturePanelWidth,
     internalTab: activeTabIsInternal(),
   });
   if (!rect) {
+    hideHoverPreview();
     if (captureView && captureViewAttached) {
       try {
-        win.contentView.removeChildView(captureView);
+        w.contentView.removeChildView(captureView);
       } catch {
         // View was not attached.
       }
@@ -2178,9 +2321,109 @@ function layoutCapturePanel(size: { width: number; height: number }): void {
   if (!view) return;
   view.setBounds(rect);
   if (!captureViewAttached) {
-    win.contentView.addChildView(view);
+    w.contentView.addChildView(view);
     captureViewAttached = true;
   }
+}
+
+function destroyHoverPreview(): void {
+  hoverPreviewHtml = '';
+  hoverPreviewSession = null;
+  const view = hoverPreviewView;
+  hoverPreviewView = null;
+  if (!view) return;
+  if (win && isViewAttached(view)) {
+    try {
+      win.contentView.removeChildView(view);
+    } catch {
+      // View was not attached.
+    }
+  }
+  if (!view.webContents.isDestroyed()) view.webContents.close();
+}
+
+function ensureHoverPreviewView(targetSession: Session): WebContentsView {
+  if (
+    hoverPreviewView &&
+    !hoverPreviewView.webContents.isDestroyed() &&
+    hoverPreviewSession === targetSession
+  ) {
+    return hoverPreviewView;
+  }
+  destroyHoverPreview();
+  const view = new WebContentsView({
+    webPreferences: {
+      session: targetSession,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  view.webContents.on('will-navigate', (event) => event.preventDefault());
+  view.setVisible(false);
+  hoverPreviewView = view;
+  hoverPreviewSession = targetSession;
+  return view;
+}
+
+function showHoverPreview(input: CaptureHoverPreviewInput): void {
+  const w = liveWindow();
+  if (!w) return;
+  const tab = activeTab();
+  const targetSession = tab && tab.kind === 'page' ? tab.view.webContents.session : null;
+  if (!targetSession) {
+    hideHoverPreview();
+    return;
+  }
+  const [width, height] = w.getContentSize();
+  const panelRect = computeCapturePanel(
+    { width, height },
+    {
+      chatDock: resolveChatPresentation(),
+      captureOpen: panelState.captureOpen,
+      captureWidth: appPreferences.capturePanelWidth,
+      internalTab: activeTabIsInternal(),
+    }
+  );
+  if (!panelRect) {
+    hideHoverPreview();
+    return;
+  }
+
+  const margin = 8;
+  const gap = 10;
+  let x = panelRect.x - input.width - gap;
+  if (x < margin) x = margin;
+  const minY = panelRect.y + margin;
+  const maxY = height - input.height - margin;
+  const y = Math.max(minY, Math.min(panelRect.y + input.anchorTop, Math.max(minY, maxY)));
+
+  const view = ensureHoverPreviewView(targetSession);
+  view.setBounds({ x, y, width: input.width, height: input.height });
+  const html = buildHoverPreviewHtml({ url: input.url, error: input.error });
+  if (html !== hoverPreviewHtml) {
+    hoverPreviewHtml = html;
+    void view.webContents
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+      .catch((error) =>
+        console.warn('[capture-hover] failed to load preview:', redactText(String(error)))
+      );
+  }
+  if (!isViewAttached(view)) {
+    const captureIndex =
+      captureViewAttached && captureView ? w.contentView.children.indexOf(captureView) : -1;
+    if (captureIndex >= 0) w.contentView.addChildView(view, captureIndex);
+    else w.contentView.addChildView(view);
+  }
+  view.setVisible(true);
+}
+
+function hideHoverPreview(): void {
+  if (!hoverPreviewView || hoverPreviewView.webContents.isDestroyed()) return;
+  hoverPreviewView.setVisible(false);
 }
 
 function openHistoryStore(): HistoryStore | null {
@@ -2283,7 +2526,7 @@ function ensureOmniboxView(): WebContentsView | null {
   return view;
 }
 
-function positionOmniboxOverlay(): void {
+function positionOmniboxOverlay(force = false): void {
   if (!win || !omniboxView || !omniboxRect) return;
   const [width, height] = win.getContentSize();
   const next = computeOmniboxOverlayRect(omniboxRect, omniboxSuggestions.length, {
@@ -2292,6 +2535,7 @@ function positionOmniboxOverlay(): void {
   });
   const current = omniboxView.getBounds();
   if (
+    force ||
     current.x !== next.x ||
     current.y !== next.y ||
     current.width !== next.width ||
@@ -2302,22 +2546,30 @@ function positionOmniboxOverlay(): void {
 }
 
 function prepareOmniboxOverlay(): void {
-  if (!win) return;
+  const w = liveWindow();
+  if (!w) return;
   const view = ensureOmniboxView();
   if (!view) return;
   view.setVisible(false);
-  win.contentView.addChildView(view);
+  w.contentView.addChildView(view);
   omniboxViewAttached = false;
 }
 
 function showOmniboxOverlay(): void {
-  if (!win || !omniboxRect || omniboxSuggestions.length === 0) {
+  const w = liveWindow();
+  if (!w || !omniboxRect || omniboxSuggestions.length === 0) {
     hideOmniboxOverlay();
+    return;
+  }
+  if (nativeOmnibox && omniboxStripId !== null) {
+    syncNativeOmnibox(true);
     return;
   }
   const view = ensureOmniboxView();
   if (!view) return;
-  positionOmniboxOverlay();
+  // macOS keeps the old hit rectangle when a hidden view is shown again with
+  // unchanged bounds, so refresh the frame before making the rows clickable.
+  positionOmniboxOverlay(true);
   if (omniboxReady) {
     view.webContents.send(EVENTS.omniboxResults, {
       suggestions: omniboxSuggestions,
@@ -2326,17 +2578,19 @@ function showOmniboxOverlay(): void {
     } satisfies OmniboxResults);
     view.webContents.send(EVENTS.omniboxHighlight, omniboxSelectedIndex);
   }
-  const children = win.contentView.children;
-  if (children[children.length - 1] !== view) win.contentView.addChildView(view);
+  const children = w.contentView.children;
+  if (children[children.length - 1] !== view) w.contentView.addChildView(view);
   view.setVisible(true);
   omniboxViewAttached = true;
+  if (permissionBubbleAttached) hidePermissionBubble();
 }
 
 function raiseOmniboxOverlay(): void {
-  if (!win || !omniboxView || !omniboxViewAttached) return;
-  const children = win.contentView.children;
+  const w = liveWindow();
+  if (!w || !omniboxView || !omniboxViewAttached) return;
+  const children = w.contentView.children;
   if (children[children.length - 1] !== omniboxView) {
-    win.contentView.addChildView(omniboxView);
+    w.contentView.addChildView(omniboxView);
   }
 }
 
@@ -2349,6 +2603,321 @@ function hideOmniboxOverlay(): void {
   omniboxSuggestions = [];
   omniboxInline = null;
   omniboxView?.webContents.send(EVENTS.omniboxClosed);
+  syncNativeOmnibox(false);
+}
+
+function releaseToolsMenuInputGuard(): void {
+  if (!toolsMenuInputGuard) return;
+  const { contents, keyHandler, pointerHandler } = toolsMenuInputGuard;
+  toolsMenuInputGuard = null;
+  if (contents.isDestroyed()) return;
+  contents.removeListener('before-input-event', keyHandler);
+  contents.removeListener('input-event', pointerHandler);
+}
+
+/** Page input while the tools menu is open dismisses it; Esc is consumed. */
+function attachToolsMenuInputGuard(contents: WebContents | null): void {
+  releaseToolsMenuInputGuard();
+  if (!contents || contents.isDestroyed()) return;
+  const keyHandler = (event: ElectronEvent, input: ElectronInput) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      event.preventDefault();
+      closeToolsMenuOverlay();
+    }
+  };
+  const pointerHandler = (_event: ElectronEvent, input: ElectronInputEvent) => {
+    if (
+      input.type === 'mouseDown' ||
+      input.type === 'mouseUp' ||
+      input.type === 'mouseWheel' ||
+      input.type === 'contextMenu'
+    ) {
+      closeToolsMenuOverlay();
+    }
+  };
+  toolsMenuInputGuard = { contents, keyHandler, pointerHandler };
+  contents.on('before-input-event', keyHandler);
+  contents.on('input-event', pointerHandler);
+  contents.once('destroyed', () => {
+    if (toolsMenuInputGuard?.contents === contents) toolsMenuInputGuard = null;
+  });
+}
+
+function configureToolsMenuView(view: WebContentsView): void {
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event, url) => {
+    if (url.startsWith(`file://${UI_DIR}`)) return;
+    const dev = uiDevServerUrl();
+    if (dev && url.startsWith(dev)) return;
+    event.preventDefault();
+  });
+}
+
+function ensureToolsMenuView(): WebContentsView | null {
+  if (!win) return null;
+  if (toolsMenuView && !toolsMenuView.webContents.isDestroyed()) return toolsMenuView;
+
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: 'persist:ui',
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webviewTag: false,
+    },
+  });
+  configureToolsMenuView(view);
+  view.setBackgroundColor('#00000000');
+  view.setVisible(false);
+  toolsMenuView = view;
+  toolsMenuViewAttached = false;
+  toolsMenuReady = false;
+  view.webContents.on('did-finish-load', () => {
+    toolsMenuReady = true;
+    if (toolsMenuViewAttached && toolsMenuSnapshot) {
+      view.webContents.send(EVENTS.toolsMenuSnapshot, toolsMenuSnapshot);
+    }
+  });
+  void loadUiPage(view.webContents, TOOLS_MENU_PAGE).catch((error) => {
+    console.warn('[tools-menu] failed to load:', redactText(String(error)));
+    if (toolsMenuView === view) toolsMenuView = null;
+    toolsMenuViewAttached = false;
+    toolsMenuReady = false;
+    closeToolsMenuOverlay();
+  });
+  return view;
+}
+
+function positionToolsMenuOverlay(force = false): void {
+  if (!win || !toolsMenuView || !toolsMenuSnapshot) return;
+  const [width, height] = win.getContentSize();
+  const next = computeToolsMenuRect(toolsMenuSnapshot.anchor, toolsMenuSnapshot.items, {
+    width,
+    height,
+  });
+  const current = toolsMenuView.getBounds();
+  if (
+    force ||
+    current.x !== next.x ||
+    current.y !== next.y ||
+    current.width !== next.width ||
+    current.height !== next.height
+  ) {
+    toolsMenuView.setBounds(next);
+  }
+}
+
+function showToolsMenuOverlay(snapshot: ToolsMenuSnapshot): boolean {
+  const w = liveWindow();
+  if (!w) return false;
+  const view = ensureToolsMenuView();
+  if (!view) return false;
+  toolsMenuSnapshot = snapshot;
+  // Same macOS quirk as the omnibox overlay: refresh the frame before showing.
+  positionToolsMenuOverlay(true);
+  if (toolsMenuReady) view.webContents.send(EVENTS.toolsMenuSnapshot, snapshot);
+  const children = w.contentView.children;
+  if (children[children.length - 1] !== view) w.contentView.addChildView(view);
+  view.setVisible(true);
+  toolsMenuViewAttached = true;
+  toolsMenuOpen = true;
+  attachToolsMenuInputGuard(activeTab()?.view.webContents ?? null);
+  return true;
+}
+
+function closeToolsMenuOverlay(notify = true): void {
+  if (!toolsMenuOpen && !toolsMenuViewAttached) return;
+  releaseToolsMenuInputGuard();
+  toolsMenuOpen = false;
+  toolsMenuSnapshot = null;
+  if (toolsMenuView && !toolsMenuView.webContents.isDestroyed()) {
+    toolsMenuView.setVisible(false);
+    if (toolsMenuViewAttached) {
+      const w = liveWindow();
+      try {
+        if (w) w.contentView.removeChildView(toolsMenuView);
+      } catch {
+        // View was not attached.
+      }
+    }
+  }
+  toolsMenuViewAttached = false;
+  if (notify && chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.send(EVENTS.toolsMenuActionEvent, {
+      type: 'close',
+    } satisfies ToolsMenuAction);
+  }
+}
+
+function nativeOmniboxKindLabel(kind: OmniboxSuggestion['kind']): string {
+  switch (kind) {
+    case 'search':
+      return nt('omnibox.kind.search');
+    case 'url':
+      return nt('omnibox.kind.url');
+    case 'tab':
+      return nt('omnibox.kind.tab');
+    case 'history':
+      return nt('omnibox.kind.history');
+    default:
+      return '';
+  }
+}
+
+/** Drives the native NSView list; the WebContents overlay is the fallback. */
+function syncNativeOmnibox(visible: boolean): void {
+  if (!nativeOmnibox || omniboxStripId === null || !win) return;
+  if (!visible || !omniboxSessionActive || omniboxSuggestions.length === 0 || !omniboxRect) {
+    omniboxNativeShown = false;
+    try {
+      nativeOmnibox.omniboxHide(omniboxStripId);
+    } catch {
+      // Window may be tearing down; the view goes with it.
+    }
+    return;
+  }
+  const [width, height] = win.getContentSize();
+  // Native rows are 42pt tall with a 4pt panel inset (keep in sync with the addon).
+  const x = Math.max(0, Math.round(omniboxRect.x));
+  const rect = {
+    x,
+    y: Math.round(omniboxRect.y + omniboxRect.height),
+    width: Math.min(Math.max(160, Math.round(omniboxRect.width)), width - x),
+    height: Math.min(omniboxSuggestions.length * 42 + 8, height),
+  };
+  try {
+    nativeOmnibox.omniboxSetRows(
+      omniboxStripId,
+      omniboxSuggestions.map((entry) => ({
+        title: entry.title,
+        subtitle: entry.subtitle,
+        kind: nativeOmniboxKindLabel(entry.kind),
+      }))
+    );
+    nativeOmnibox.omniboxSetFrame(omniboxStripId, rect);
+    nativeOmnibox.omniboxSetSelected(omniboxStripId, omniboxSelectedIndex);
+    nativeOmnibox.omniboxShow(omniboxStripId);
+    omniboxNativeShown = true;
+  } catch (error) {
+    console.warn(
+      '[omnibox] native strip update failed:',
+      error instanceof Error ? error.message : String(error)
+    );
+    omniboxNativeShown = false;
+  }
+}
+
+function acceptOmniboxIndex(index: number): void {
+  const suggestion = omniboxSuggestions[index];
+  if (!suggestion) return;
+  void acceptOmniboxSuggestion(suggestion, false);
+}
+
+async function acceptOmniboxSuggestion(
+  suggestion: OmniboxSuggestion,
+  newTab: boolean
+): Promise<IpcResult> {
+  endOmniboxSession();
+  if (suggestion.kind === 'tab' && suggestion.tabId) {
+    return activateTab(suggestion.tabId, true)
+      ? { ok: true }
+      : { ok: false, error: 'tab-not-found' };
+  }
+  if (!suggestion.url) return { ok: false, error: 'invalid-suggestion' };
+  const typed = suggestion.kind === 'url' && suggestion.id === 'default';
+  return navigate(suggestion.url, { newTab, typed });
+}
+
+interface OmniboxInputGuard {
+  contents: WebContents;
+  keyHandler: (event: ElectronEvent, input: ElectronInput) => void;
+  pointerHandler: (event: ElectronEvent, input: ElectronInputEvent) => void;
+}
+
+let omniboxSessionActive = false;
+let omniboxInputGuard: OmniboxInputGuard | null = null;
+let lastPageInputAt = 0;
+
+function releaseOmniboxInputGuard(): void {
+  if (!omniboxInputGuard) return;
+  const { contents, keyHandler, pointerHandler } = omniboxInputGuard;
+  omniboxInputGuard = null;
+  if (contents.isDestroyed()) return;
+  contents.removeListener('before-input-event', keyHandler);
+  contents.removeListener('input-event', pointerHandler);
+}
+
+function attachOmniboxInputGuard(contents: WebContents | null): void {
+  releaseOmniboxInputGuard();
+  if (!contents || contents.isDestroyed()) return;
+  const userInput = () => {
+    lastPageInputAt = Date.now();
+    if (omniboxSessionActive) endOmniboxSession();
+  };
+  const keyHandler = (_event: ElectronEvent, input: ElectronInput) => {
+    if (!isPageUserInput(input)) return;
+    userInput();
+  };
+  const pointerHandler = (_event: ElectronEvent, input: ElectronInputEvent) => {
+    if (!isPageUserInput(input)) return;
+    userInput();
+  };
+  omniboxInputGuard = { contents, keyHandler, pointerHandler };
+  contents.on('before-input-event', keyHandler);
+  contents.on('input-event', pointerHandler);
+  contents.once('destroyed', () => {
+    if (omniboxInputGuard?.contents === contents) omniboxInputGuard = null;
+  });
+}
+
+function setOmniboxSession(active: boolean): void {
+  if (omniboxSessionActive === active) return;
+  omniboxSessionActive = active;
+  if (active) {
+    lastPageInputAt = 0;
+    closeToolsMenuOverlay();
+    attachOmniboxInputGuard(activeTab()?.view.webContents ?? null);
+  } else {
+    releaseOmniboxInputGuard();
+  }
+}
+
+/**
+ * Ends the address-editing session explicitly: the overlay hides and the chrome
+ * renderer resets its draft. Visibility-only hides (for example a query with
+ * no suggestions) use `hideOmniboxOverlay` without ending the session.
+ */
+function endOmniboxSession(): void {
+  setOmniboxSession(false);
+  hideOmniboxOverlay();
+  if (chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.send(EVENTS.omniboxClosed);
+  }
+}
+
+/**
+ * Tears the suggestion overlay down so the next show builds a fresh view.
+ * macOS stops routing presses to a WebContentsView after a window zoom cycle,
+ * so the overlay must be recreated whenever the window geometry changes.
+ */
+function resetOmniboxOverlay(): void {
+  const view = omniboxView;
+  omniboxView = null;
+  omniboxViewAttached = false;
+  omniboxReady = false;
+  if (!view) return;
+  try {
+    if (win && isViewAttached(view)) win.contentView.removeChildView(view);
+  } catch {
+    // View was not attached.
+  }
+  try {
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  } catch {
+    // Already destroyed.
+  }
 }
 
 function buildOmniboxResults(query: string): OmniboxResults {
@@ -2410,19 +2979,21 @@ function refreshOmnibox(query: string, rect?: OmniboxRect): OmniboxResults {
   omniboxSuggestions = results.suggestions;
   omniboxInline = results.inline;
   omniboxSelectedIndex = results.suggestions.length > 0 ? 0 : -1;
-  if (results.suggestions.length > 0) showOmniboxOverlay();
+  if (omniboxSessionActive && results.suggestions.length > 0) showOmniboxOverlay();
   else hideOmniboxOverlay();
   return results;
 }
 
 function layout(): void {
   if (!win || !chromeView) return;
+  hideHoverPreview();
   const [width, height] = win.getContentSize();
   const size = { width, height };
   const chatDock = resolveChatPresentation();
   const viewLayout = computeLayout(size, {
     chatDock,
     captureOpen: panelState.captureOpen,
+    captureWidth: appPreferences.capturePanelWidth,
     internalTab: activeTabIsInternal(),
   });
   chromeView.setBounds(viewLayout.chrome);
@@ -2441,10 +3012,21 @@ function layout(): void {
     raiseOmniboxOverlay();
   }
   updatePermissionBubble();
+  if (omniboxViewAttached) raiseOmniboxOverlay();
+  if (omniboxNativeShown) syncNativeOmnibox(true);
+}
+
+/**
+ * Safe after `closed`: the JS wrapper of a destroyed BaseWindow stays truthy,
+ * so truthiness checks on `win` are not enough — reading `contentView` on it
+ * throws "Object has been destroyed".
+ */
+function liveWindow(): BaseWindow | null {
+  return isLiveWindow(win) ? win : null;
 }
 
 function isViewAttached(view: View): boolean {
-  return win?.contentView.children.includes(view) === true;
+  return isViewAttachedTo(win, view);
 }
 
 function dockedChatView(): WebContentsView | null {
@@ -2457,28 +3039,32 @@ function contentOverlays(): View[] {
   const overlays: View[] = [];
   const chat = dockedChatView();
   if (chat) overlays.push(chat);
+  if (hoverPreviewView && isViewAttached(hoverPreviewView)) overlays.push(hoverPreviewView);
   if (captureViewAttached && captureView) overlays.push(captureView);
   if (omniboxViewAttached && omniboxView) overlays.push(omniboxView);
   if (permissionBubbleAttached && permissionBubbleView) overlays.push(permissionBubbleView);
+  if (toolsMenuViewAttached && toolsMenuView) overlays.push(toolsMenuView);
   return overlays;
 }
 
 /** First attach goes below any overlay so switching never needs to re-add them. */
 function attachContentBelowOverlays(view: WebContentsView): void {
-  if (!win || isViewAttached(view)) return;
-  const children = win.contentView.children;
+  const w = liveWindow();
+  if (!w || isViewAttached(view)) return;
+  const children = w.contentView.children;
   const overlays = new Set<View>(contentOverlays());
   const firstOverlay = children.findIndex((child) => overlays.has(child));
-  if (firstOverlay === -1) win.contentView.addChildView(view);
-  else win.contentView.addChildView(view, firstOverlay);
+  if (firstOverlay === -1) w.contentView.addChildView(view);
+  else w.contentView.addChildView(view, firstOverlay);
 }
 
 /** Chrome is raised for popovers and dialogs; put it back under the content afterwards. */
 function lowerChromeBelowContent(): void {
-  if (!win || !chromeView || !isViewAttached(chromeView)) return;
-  const children = win.contentView.children;
+  const w = liveWindow();
+  if (!w || !chromeView || !isViewAttached(chromeView)) return;
+  const children = w.contentView.children;
   if (children.indexOf(chromeView) <= 1) return;
-  win.contentView.addChildView(chromeView, 1);
+  w.contentView.addChildView(chromeView, 1);
 }
 
 function contentViewForActiveDestination(): WebContentsView | null {
@@ -2486,7 +3072,7 @@ function contentViewForActiveDestination(): WebContentsView | null {
 }
 
 function attachActiveContent(focus = true): void {
-  if (!win) return;
+  if (!liveWindow()) return;
   if (!chromePopoverOpen && pendingConfirmations.size === 0) {
     lowerChromeBelowContent();
   }
@@ -2503,7 +3089,9 @@ function attachActiveContent(focus = true): void {
 function activateTab(id: string, focus = true): boolean {
   const tab = tabById(id);
   if (!tab || !tabModel.activate(id)) return false;
-  hideOmniboxOverlay();
+  hideHoverPreview();
+  endOmniboxSession();
+  closeToolsMenuOverlay();
   if (tab.owner === 'user') {
     lastPageTabId = id;
     if (tab.kind === 'page') lastWebTabId = id;
@@ -2540,7 +3128,7 @@ async function showError(tab: TabRuntime, url: string, error: string): Promise<v
   tab.lastFailedUrl = url;
   tab.error = error;
   if (isActiveTab(tab)) {
-    publishState({ view: 'page', url, error, loading: false });
+    publishState({ view: 'page', url, error, loading: false, loadProgress: 1 });
   } else {
     publishTabs();
   }
@@ -2560,6 +3148,7 @@ async function loadTabUrl(tab: TabRuntime, url: string): Promise<IpcResult> {
       view: 'page',
       url: tab.kind === 'internal' ? url : displayUrl(tab.view.webContents) || url,
       loading: true,
+      loadProgress: state.loading ? Math.max(state.loadProgress, 0.08) : 0.08,
       error: null,
     });
   } else {
@@ -2582,7 +3171,7 @@ async function loadTabUrl(tab: TabRuntime, url: string): Promise<IpcResult> {
     }
     tab.error = message;
     if (isActiveTab(tab)) {
-      publishState({ error: message, loading: false });
+      publishState({ error: message, loading: false, loadProgress: 1 });
     } else {
       publishTabs();
     }
@@ -2889,9 +3478,164 @@ function installMenu(): void {
   );
 }
 
-function showPageContextMenu(tab: TabRuntime, params: ContextMenuParams): void {
+const KEYCHAIN_ERROR_KEYS: Record<KeychainFailureReason, MessageKey> = {
+  unavailable: 'native.keychain.unavailable',
+  'not-found': 'native.keychain.notFound',
+  denied: 'native.keychain.denied',
+  timeout: 'native.keychain.timeout',
+  failed: 'native.keychain.failed',
+};
+
+function showKeychainError(reason: KeychainFailureReason): void {
+  const options = {
+    type: 'warning' as const,
+    title: nt('native.keychain.title'),
+    message: nt(KEYCHAIN_ERROR_KEYS[reason]),
+    buttons: [nt('common.close')],
+  };
+  if (win) void dialog.showMessageBox(win, options);
+  else void dialog.showMessageBox(options);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      }
+    );
+  });
+}
+
+function keychainLabels(): KeychainAutofillLabels {
+  return {
+    fill: nt('native.context.keychainFill'),
+    noAccounts: nt('native.context.keychainNoAccounts'),
+    loading: nt('common.loading'),
+    denied: nt('native.keychain.denied'),
+    notFound: nt('native.keychain.notFound'),
+    timeout: nt('native.keychain.timeout'),
+    unavailable: nt('native.keychain.unavailable'),
+    failed: nt('native.keychain.failed'),
+  };
+}
+
+function keychainEnabledFor(tab: TabRuntime | null): boolean {
+  return Boolean(
+    tab &&
+    tab.kind === 'page' &&
+    tab.owner === 'user' &&
+    appPreferences.keychainAutofill &&
+    keychainAutofillAvailable()
+  );
+}
+
+function pageTabForSender(sender: WebContents): TabRuntime | null {
+  for (const tab of tabRuntime.values()) {
+    if (tab.kind === 'page' && tab.view.webContents === sender) return tab;
+  }
+  return null;
+}
+
+function broadcastKeychainAutofill(): void {
+  const labels = keychainLabels();
+  for (const tab of webTabs()) {
+    tab.view.webContents.send(EVENTS.keychainAutofillChanged, {
+      enabled: keychainEnabledFor(tab),
+      labels,
+    } satisfies KeychainAutofillState);
+  }
+}
+
+function readStringField(raw: unknown, key: string, max = 320): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+  const value = (raw as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function keychainMenuEnabled(tab: TabRuntime, params: ContextMenuParams): boolean {
+  return keychainFillEligible({
+    enabled: appPreferences.keychainAutofill && keychainAutofillAvailable(),
+    tabKind: tab.kind,
+    owner: tab.owner,
+    url: tab.view.webContents.getURL(),
+    formControlType: params.formControlType,
+  });
+}
+
+async function keychainContextItems(
+  tab: TabRuntime,
+  params: ContextMenuParams
+): Promise<MenuItemConstructorOptions[]> {
+  const host = parseHttpsHost(tab.view.webContents.getURL());
+  if (!host) return [];
+  const mainFrame = tab.view.webContents.mainFrame;
+  const frame = params.frame && !params.frame.detached ? params.frame : mainFrame;
+  const point = frame === mainFrame ? { x: params.x, y: params.y } : null;
+  const pageUsername = await withTimeout(probeFormUsername(frame, point), 800, null);
+  const accounts = mergeAccountCandidates(pageUsername, credentialsIndex().list(host));
+  if (accounts.length === 0) {
+    return [{ label: nt('native.context.keychainNoAccounts'), enabled: false }];
+  }
+  return [
+    {
+      label: nt('native.context.keychainFill'),
+      submenu: accounts.map((account) => ({
+        label: account,
+        click: () => {
+          void fillKeychainCredential(frame, host, account, point);
+        },
+      })),
+    },
+  ];
+}
+
+async function fillKeychainCredential(
+  frame: WebFrameMain,
+  host: string,
+  account: string,
+  point: { x: number; y: number } | null
+): Promise<void> {
+  let reason: KeychainFailureReason = 'not-found';
+  for (const server of keychainServersForHost(host)) {
+    const result = await readKeychainCredential(server, account);
+    if (result.ok) {
+      const filled = await executeCredentialFill(
+        frame,
+        { username: account, password: result.password },
+        point
+      );
+      if (!filled) {
+        showKeychainError('failed');
+        return;
+      }
+      credentialsIndex().add(host, account);
+      return;
+    }
+    reason = result.reason;
+    if (result.reason !== 'not-found') break;
+  }
+  showKeychainError(reason);
+}
+
+function popupPageContextMenu(
+  tab: TabRuntime,
+  params: ContextMenuParams,
+  keychainItems: MenuItemConstructorOptions[] | null,
+  pointerCandidate: MediaCandidate | null
+): void {
   const contents = tab.view.webContents;
   const template: MenuItemConstructorOptions[] = [];
+
+  if (keychainItems && keychainItems.length > 0) {
+    template.push(...keychainItems, { type: 'separator' });
+  }
 
   if (params.linkURL) {
     template.push(
@@ -2907,13 +3651,16 @@ function showPageContextMenu(tab: TabRuntime, params: ContextMenuParams): void {
     );
   }
 
-  if (params.srcURL) {
+  if (pointerCandidate) {
     template.push({
-      label:
-        params.mediaType === 'image'
-          ? nt('native.context.saveImage')
-          : nt('native.context.saveMedia'),
-      click: () => contents.downloadURL(params.srcURL),
+      label: nt('native.context.saveToLibrary'),
+      click: () => {
+        const target = captureTargetForTab(tab.id);
+        if (!target || !captureManager) return;
+        void captureManager
+          .savePointerSource(tab.id, target, pointerCandidate)
+          .catch(() => undefined);
+      },
     });
   }
 
@@ -2959,6 +3706,51 @@ function showPageContextMenu(tab: TabRuntime, params: ContextMenuParams): void {
   );
 
   Menu.buildFromTemplate(template).popup({ window: win ?? undefined });
+}
+
+function fallbackPointerCandidate(
+  tab: TabRuntime,
+  params: ContextMenuParams
+): MediaCandidate | null {
+  if (!params.srcURL) return null;
+  if (
+    params.mediaType !== 'image' &&
+    params.mediaType !== 'video' &&
+    params.mediaType !== 'audio'
+  ) {
+    return null;
+  }
+  return {
+    id: `pointer:${params.srcURL}`,
+    kind: params.mediaType,
+    url: params.srcURL,
+    pageUrl: tab.view.webContents.getURL(),
+  };
+}
+
+async function resolvePointerCandidate(
+  tab: TabRuntime,
+  params: ContextMenuParams
+): Promise<MediaCandidate | null> {
+  try {
+    const probe = (await tab.view.webContents.executeJavaScript(
+      buildPointerMediaScript(params.x, params.y)
+    )) as PointerMediaProbe | null;
+    const candidate = pickPointerMedia(probe);
+    if (candidate) return { ...candidate, pageUrl: tab.view.webContents.getURL() };
+  } catch {
+    // Fall through to the native media source below.
+  }
+  return fallbackPointerCandidate(tab, params);
+}
+
+function showPageContextMenu(tab: TabRuntime, params: ContextMenuParams): void {
+  const keychain = keychainMenuEnabled(tab, params)
+    ? keychainContextItems(tab, params)
+    : Promise.resolve(null);
+  void Promise.all([keychain, resolvePointerCandidate(tab, params)])
+    .then(([items, candidate]) => popupPageContextMenu(tab, params, items, candidate))
+    .catch(() => popupPageContextMenu(tab, params, null, fallbackPointerCandidate(tab, params)));
 }
 
 /**
@@ -3054,18 +3846,30 @@ function wireContentEvents(tab: TabRuntime): void {
   const contents = tab.view.webContents;
 
   contents.on('focus', () => {
-    hideOmniboxOverlay();
+    if (!isActiveTab(tab)) return;
+    const action = omniboxFocusAction({
+      sessionActive: omniboxSessionActive,
+      lastPageInputAt,
+      now: Date.now(),
+    });
+    if (action === 'end-session') endOmniboxSession();
+    else if (action === 'reclaim-focus') chromeView?.webContents.focus();
   });
 
   contents.on('did-start-loading', () => {
-    if (isActiveTab(tab)) hideOmniboxOverlay();
+    if (isActiveTab(tab)) closeToolsMenuOverlay();
     if (tab.loadingErrorPage) {
       publishTabs();
       return;
     }
     tab.error = null;
     if (isActiveTab(tab)) {
-      publishState({ view: 'page', loading: true, error: null });
+      publishState({
+        view: 'page',
+        loading: true,
+        loadProgress: state.loading ? state.loadProgress : 0.08,
+        error: null,
+      });
     } else {
       publishTabs();
     }
@@ -3084,7 +3888,7 @@ function wireContentEvents(tab: TabRuntime): void {
       publishTabs();
       return;
     }
-    publishState({ loading: false });
+    publishState({ loading: false, loadProgress: 1 });
     if (!tab.loadingErrorPage) refreshNavigationState();
   });
 
@@ -3100,8 +3904,9 @@ function wireContentEvents(tab: TabRuntime): void {
       return;
     }
     recordHistoryVisit(tab, url);
+    installPortraitViewerTab(tab);
     if (isActiveTab(tab)) {
-      publishState({ url: displayUrl(contents) });
+      publishState({ url: displayUrl(contents), loadProgress: 0.55 });
       refreshNavigationState();
     } else {
       publishTabs();
@@ -3145,6 +3950,7 @@ function wireContentEvents(tab: TabRuntime): void {
   });
 
   contents.on('dom-ready', () => {
+    if (isActiveTab(tab) && !tab.loadingErrorPage) publishState({ loadProgress: 0.75 });
     void contents
       .executeJavaScript(
         `(() => {
@@ -3157,6 +3963,11 @@ function wireContentEvents(tab: TabRuntime): void {
         false
       )
       .catch(() => undefined);
+  });
+
+  contents.on('did-frame-finish-load', (_event, isMainFrame) => {
+    if (!isMainFrame) return;
+    if (isActiveTab(tab) && !tab.loadingErrorPage) publishState({ loadProgress: 0.92 });
   });
 
   contents.on('before-input-event', (_event, input) => {
@@ -3764,17 +4575,7 @@ function registerIpc(): void {
       ? omniboxSuggestions.find((entry) => entry.id === id)
       : omniboxSuggestions[index];
     if (!suggestion) return { ok: false, error: 'suggestion-not-found' };
-    const newTab = record.newTab === true;
-    hideOmniboxOverlay();
-
-    if (suggestion.kind === 'tab' && suggestion.tabId) {
-      return activateTab(suggestion.tabId, true)
-        ? { ok: true }
-        : { ok: false, error: 'tab-not-found' };
-    }
-    if (!suggestion.url) return { ok: false, error: 'invalid-suggestion' };
-    const typed = suggestion.kind === 'url' && suggestion.id === 'default';
-    return navigate(suggestion.url, { newTab, typed });
+    return acceptOmniboxSuggestion(suggestion, record.newTab === true);
   });
 
   ipcMain.handle(IPC.omniboxHighlight, (event, raw: unknown) => {
@@ -3791,12 +4592,68 @@ function registerIpc(): void {
     }
     omniboxSelectedIndex = index;
     omniboxView?.webContents.send(EVENTS.omniboxHighlight, index);
+    if (nativeOmnibox && omniboxStripId !== null) {
+      try {
+        nativeOmnibox.omniboxSetSelected(omniboxStripId, index);
+      } catch {
+        // Strip may be gone; selection is cosmetic.
+      }
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.omniboxSession, (event, raw: unknown) => {
+    if (event.sender !== chromeView?.webContents) return { ok: false, error: 'untrusted' };
+    const active =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>).active
+        : null;
+    if (typeof active !== 'boolean') return { ok: false, error: 'invalid-input' };
+    setOmniboxSession(active);
     return { ok: true };
   });
 
   ipcMain.handle(IPC.omniboxClose, (event) => {
     if (!isOmniboxSender(event)) return { ok: false, error: 'untrusted' };
-    hideOmniboxOverlay();
+    endOmniboxSession();
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.omniboxContextMenu, (event, raw: unknown) => {
+    if (!win || !chromeView || event.sender !== chromeView.webContents) {
+      return { ok: false, error: 'untrusted' };
+    }
+    const record =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : null;
+    const x =
+      typeof record?.x === 'number' && Number.isFinite(record.x) ? Math.round(record.x) : null;
+    const y =
+      typeof record?.y === 'number' && Number.isFinite(record.y) ? Math.round(record.y) : null;
+    if (x === null || y === null) return { ok: false, error: 'invalid-input' };
+
+    const contents = chromeView.webContents;
+    const pasteAndGoText = normalizePasteAndGo(clipboard.readText());
+    const template: MenuItemConstructorOptions[] = [
+      { label: nt('native.context.undo'), click: () => contents.undo() },
+      { label: nt('native.context.redo'), click: () => contents.redo() },
+      { type: 'separator' },
+      { label: nt('native.context.cut'), click: () => contents.cut() },
+      { label: nt('native.context.copy'), click: () => contents.copy() },
+      { label: nt('native.context.paste'), click: () => contents.paste() },
+      {
+        label: nt('native.context.pasteAndGo'),
+        enabled: pasteAndGoText !== null,
+        click: () => {
+          if (!pasteAndGoText) return;
+          contents.send(EVENTS.omniboxPasteAndGo, pasteAndGoText);
+        },
+      },
+      { type: 'separator' },
+      { label: nt('native.context.selectAll'), click: () => contents.selectAll() },
+    ];
+    Menu.buildFromTemplate(template).popup({ window: win, x, y });
     return { ok: true };
   });
 
@@ -3878,6 +4735,7 @@ function registerIpc(): void {
     if (!target) return { ok: false, error: 'no-active-page' };
     try {
       await captureManager.start(tabId, target, 'page');
+      publishTabs();
       return { ok: true, state: captureManager.getSnapshot(tabId) };
     } catch (error) {
       return { ok: false, error: String(error) };
@@ -3889,25 +4747,8 @@ function registerIpc(): void {
     const tabId = captureTabIdFrom(rawTabId);
     if (!tabId) return { ok: false, error: 'no-active-page' };
     await captureManager?.stop(tabId);
+    publishTabs();
     return { ok: true, state: captureManager?.getSnapshot(tabId) ?? null };
-  });
-
-  ipcMain.handle(IPC.captureSetVideoMode, (event, raw: unknown, rawTabId: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    if (!isVideoMode(raw)) return { ok: false, error: 'invalid-mode' };
-    const tabId = captureTabIdFrom(rawTabId);
-    if (!tabId) return { ok: false, error: 'no-active-page' };
-    captureManager?.setVideoMode(tabId, raw);
-    return { ok: true, mode: raw };
-  });
-
-  ipcMain.handle(IPC.captureSetGapFill, (event, enabled: unknown, rawTabId: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    if (typeof enabled !== 'boolean') return { ok: false, error: 'invalid-value' };
-    const tabId = captureTabIdFrom(rawTabId);
-    if (!tabId) return { ok: false, error: 'no-active-page' };
-    captureManager?.setGapFill(tabId, enabled);
-    return { ok: true, enabled };
   });
 
   ipcMain.handle(IPC.captureGetState, (event, rawTabId: unknown) => {
@@ -3917,54 +4758,18 @@ function registerIpc(): void {
     return captureManager?.getSnapshot(tabId) ?? null;
   });
 
-  ipcMain.handle(IPC.captureScan, async (event, rawTabId: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    if (!activeTabIsPage() || !captureManager) {
-      return { ok: false, error: 'no-active-page' };
-    }
-    const tabId = captureTabIdFrom(rawTabId);
-    if (!tabId) return { ok: false, error: 'no-active-page' };
-    const target = captureTargetForTab(tabId);
-    if (!target) return { ok: false, error: 'no-active-page' };
-    try {
-      return { ok: true, result: await captureManager.scan(target) };
-    } catch (error) {
-      return { ok: false, error: String(error) };
-    }
+  ipcMain.handle(IPC.captureHoverPreview, (event, raw: unknown) => {
+    if (event.sender !== captureView?.webContents) return { ok: false, error: 'untrusted' };
+    const input = sanitizeHoverPreviewInput(raw);
+    if (!input) return { ok: false, error: 'invalid-input' };
+    showHoverPreview(input);
+    return { ok: true };
   });
 
-  ipcMain.handle(IPC.captureSaveCandidates, async (event, raw: unknown, rawTabId: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    const candidates = sanitizeCandidates(raw);
-    if (!candidates) return { ok: false, error: 'invalid-candidates' };
-    if (!activeTabIsPage() || !captureManager) {
-      return { ok: false, error: 'no-active-page' };
-    }
-    const tabId = captureTabIdFrom(rawTabId);
-    if (!tabId) return { ok: false, error: 'no-active-page' };
-    const target = captureTargetForTab(tabId);
-    if (!target) return { ok: false, error: 'no-active-page' };
-    try {
-      const result = await captureManager.saveSelected(tabId, target, candidates);
-      return { ok: true, result };
-    } catch (error) {
-      return { ok: false, error: String(error) };
-    }
-  });
-
-  ipcMain.handle(IPC.capturePreviewCandidate, async (event, raw: unknown) => {
-    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
-    const input = sanitizeCandidatePreviewInput(raw);
-    if (!input) return { ok: false, error: 'invalid-request' };
-    const tabId = captureTabIdFrom(input.tabId);
-    if (!tabId) return { ok: false, error: 'no-active-page' };
-    const target = captureTargetForTab(tabId);
-    if (!target) return { ok: false, error: 'no-active-page' };
-    return candidatePreviewService.get(target.fetcher, {
-      tabId,
-      url: input.url,
-      pageUrl: input.pageUrl,
-    });
+  ipcMain.handle(IPC.captureHoverPreviewHide, (event) => {
+    if (event.sender !== captureView?.webContents) return { ok: false, error: 'untrusted' };
+    hideHoverPreview();
+    return { ok: true };
   });
 
   ipcMain.handle(IPC.backendGetState, (event) => {
@@ -3987,6 +4792,7 @@ function registerIpc(): void {
         ? (params as Record<string, unknown>)
         : {};
     const result = await backendManager?.client.request(method, requestParams);
+    if (method === 'updateConfig' && result) void syncCaptureConfigFromApp();
     return result ? { ok: true, result } : { ok: false, error: 'backend-unavailable' };
   });
 
@@ -4039,6 +4845,36 @@ function registerIpc(): void {
       attachActiveContent(false);
     }
     updatePermissionBubble();
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.toolsMenuState, (event, raw: unknown) => {
+    if (!chromeView || event.sender !== chromeView.webContents) {
+      return { ok: false, error: 'untrusted' };
+    }
+    const input = normalizeToolsMenuStateInput(raw);
+    if (!input) return { ok: false, error: 'invalid-value' };
+    if (!input.open) {
+      closeToolsMenuOverlay(false);
+      return { ok: true };
+    }
+    if (!liveWindow()) return { ok: false, error: 'window-unavailable' };
+    if (!showToolsMenuOverlay(input.snapshot)) {
+      return { ok: false, error: 'panel-unavailable' };
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPC.toolsMenuAction, (event, raw: unknown) => {
+    if (!toolsMenuView || event.sender !== toolsMenuView.webContents) {
+      return { ok: false, error: 'untrusted' };
+    }
+    const action = normalizeToolsMenuAction(raw);
+    if (!action || !toolsMenuOpen) return { ok: false, error: 'invalid-value' };
+    if (chromeView && !chromeView.webContents.isDestroyed()) {
+      chromeView.webContents.send(EVENTS.toolsMenuActionEvent, action);
+    }
+    closeToolsMenuOverlay(action.type === 'select');
     return { ok: true };
   });
 
@@ -4404,9 +5240,11 @@ function registerIpc(): void {
         chatSelection: null,
         chatPermissionMode: 'auto',
         captureOpen: false,
+        capturePanelWidth: 320,
         searchEngine: DEFAULT_SEARCH_ENGINE,
         themeMode: 'system',
         language: null,
+        keychainAutofill: false,
         disabledTools: [],
         disabledSkills: [],
         automationSeedVersion: 0,
@@ -4419,6 +5257,22 @@ function registerIpc(): void {
   ipcMain.handle(IPC.appGetPanelState, (event) => {
     if (!isChatTrusted(event)) return { ok: false, error: 'untrusted' };
     return { ok: true, panels: panelState };
+  });
+
+  ipcMain.handle(IPC.capturePanelWidth, (event, raw: unknown) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    const record = raw as Record<string, unknown>;
+    if (typeof record.width !== 'number' || !Number.isFinite(record.width)) {
+      return { ok: false, error: 'invalid-width' };
+    }
+    try {
+      return { ok: true, width: setCapturePanelWidth(record.width, record.commit === true) };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
   });
 
   ipcMain.handle(IPC.appSetLaunchAtLogin, (event, raw: unknown) => {
@@ -4452,6 +5306,73 @@ function registerIpc(): void {
     } catch (error) {
       return { ok: false, error: String(error) };
     }
+  });
+
+  ipcMain.handle(IPC.appSetKeychainAutofill, (event, raw: unknown) => {
+    if (!isTrusted(event)) return { ok: false, error: 'untrusted' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'invalid-input' };
+    }
+    const enabled = (raw as Record<string, unknown>).enabled;
+    if (typeof enabled !== 'boolean') return { ok: false, error: 'invalid-value' };
+    if (enabled && !keychainAutofillAvailable()) {
+      return { ok: false, error: 'unavailable' };
+    }
+    appPreferences = { ...appPreferences, keychainAutofill: enabled };
+    persistAppPreferences();
+    broadcastKeychainAutofill();
+    return { ok: true, preferences: appPreferences };
+  });
+
+  ipcMain.handle(IPC.keychainAutofillState, (event) => {
+    const tab = pageTabForSender(event.sender);
+    return {
+      enabled: keychainEnabledFor(tab),
+      labels: keychainLabels(),
+    } satisfies KeychainAutofillState;
+  });
+
+  ipcMain.handle(IPC.keychainFillList, (event, raw: unknown) => {
+    const tab = pageTabForSender(event.sender);
+    const gate = resolveKeychainRequest({
+      enabled: keychainEnabledFor(tab),
+      tabKind: tab?.kind ?? 'internal',
+      owner: tab?.owner ?? 'agent',
+      frameUrl: event.senderFrame?.url ?? null,
+    });
+    if (!gate.ok) return { ok: false } satisfies KeychainFillListResult;
+    const hint = readStringField(raw, 'pageUsername');
+    if (hint) credentialsIndex().add(gate.host, hint);
+    const accounts = mergeAccountCandidates(hint || null, credentialsIndex().list(gate.host));
+    return { ok: true, accounts } satisfies KeychainFillListResult;
+  });
+
+  ipcMain.handle(IPC.keychainFill, async (event, raw: unknown) => {
+    const tab = pageTabForSender(event.sender);
+    const gate = resolveKeychainRequest({
+      enabled: keychainEnabledFor(tab),
+      tabKind: tab?.kind ?? 'internal',
+      owner: tab?.owner ?? 'agent',
+      frameUrl: event.senderFrame?.url ?? null,
+    });
+    if (!gate.ok) return { ok: false, reason: gate.reason } satisfies KeychainFillResult;
+    const account = readStringField(raw, 'account');
+    if (!account) return { ok: false, reason: 'invalid' } satisfies KeychainFillResult;
+    let reason: KeychainFailureReason = 'not-found';
+    for (const server of keychainServersForHost(gate.host)) {
+      const result = await readKeychainCredential(server, account);
+      if (result.ok) {
+        credentialsIndex().add(gate.host, account);
+        return {
+          ok: true,
+          username: account,
+          password: result.password,
+        } satisfies KeychainFillResult;
+      }
+      reason = result.reason;
+      if (result.reason !== 'not-found') break;
+    }
+    return { ok: false, reason } satisfies KeychainFillResult;
   });
 
   ipcMain.handle(IPC.appGetHostLocale, (event) => {
@@ -5163,8 +6084,26 @@ async function createWindow(): Promise<void> {
   });
   if (rememberedWindowState?.maximized && !restoreFullscreen) win.maximize();
 
+  nativeOmnibox = loadNativeOmnibox();
+  if (nativeOmnibox && win) {
+    try {
+      omniboxStripId = nativeOmnibox.omniboxCreate(win.getNativeWindowHandle(), (index) => {
+        acceptOmniboxIndex(index);
+      });
+    } catch (error) {
+      console.warn(
+        '[omnibox] native strip failed:',
+        error instanceof Error ? error.message : String(error)
+      );
+      nativeOmnibox = null;
+      omniboxStripId = null;
+    }
+  }
+
   backdropView = new View();
-  backdropView.setBackgroundColor(THEME_WINDOW_BACKGROUNDS[bootThemeResolved]);
+  backdropView.setBackgroundColor(
+    glassActive ? '#00000000' : THEME_WINDOW_BACKGROUNDS[bootThemeResolved]
+  );
   win.contentView.addChildView(backdropView);
 
   chromeView = new WebContentsView({
@@ -5182,8 +6121,12 @@ async function createWindow(): Promise<void> {
   chromeView.webContents.on('did-finish-load', () => {
     broadcastWindowChrome();
     broadcastGlass();
+    // A reloaded chrome renderer missed every queue event. Replay the current
+    // pending requests so the badge (and reopening the bubble) keep working.
+    publishPermissionQueue();
   });
   chromeView.webContents.on('did-start-loading', () => {
+    closeToolsMenuOverlay(false);
     if (!chromePopoverOpen) return;
     chromePopoverOpen = false;
     if (pendingConfirmations.size === 0) {
@@ -5272,22 +6215,32 @@ async function createWindow(): Promise<void> {
   win.on('resize', () => {
     layout();
     evaluateChatPresentation();
+    if (omniboxViewAttached) resetOmniboxOverlay();
+    closeToolsMenuOverlay();
   });
   screen.on('display-metrics-changed', () => {
     layout();
   });
   win.on('resized', trackNormalWindowGeometry);
   win.on('moved', trackNormalWindowGeometry);
-  win.on('maximize', scheduleWindowStateSave);
-  win.on('unmaximize', scheduleWindowStateSave);
-  win.on('blur', hideOmniboxOverlay);
+  win.on('maximize', () => {
+    resetOmniboxOverlay();
+    scheduleWindowStateSave();
+  });
+  win.on('unmaximize', () => {
+    resetOmniboxOverlay();
+    scheduleWindowStateSave();
+  });
+  win.on('blur', endOmniboxSession);
   win.on('enter-full-screen', () => {
+    resetOmniboxOverlay();
     applyGlassWindowMode();
     broadcastWindowChrome();
     evaluateChatPresentation();
     scheduleWindowStateSave();
   });
   win.on('leave-full-screen', () => {
+    resetOmniboxOverlay();
     applyGlassWindowMode();
     broadcastWindowChrome();
     evaluateChatPresentation();
@@ -5300,38 +6253,84 @@ async function createWindow(): Promise<void> {
     saveWindowStateNow();
   });
   win.on('closed', () => {
-    void captureManager?.stopAll();
+    // Teardown must always complete: a step throwing on an already-destroyed
+    // object must not skip the cleanup after it (or leak the dead `win`).
+    const safe = (step: string, fn: () => void): void =>
+      runTeardownStep(step, fn, (name, error) =>
+        writeCrashLog({
+          level: 'err',
+          process: 'main',
+          message: `[teardown:${name}] ${String(error)}`,
+        })
+      );
+    safe('capture-stop', () => void captureManager?.stopAll());
     captureManager = null;
-    mainGlass?.dispose();
-    mainGlass = null;
-    for (const partition of [...permissionQueues.keys()]) {
-      disposePermissionQueue(partition);
-    }
-    sharedPermissionStore = null;
-    for (const pending of pendingConfirmations.values()) {
-      clearTimeout(pending.timer);
-      pending.resolve(false);
-    }
-    pendingConfirmations.clear();
-    if (captureView && !captureView.webContents.isDestroyed()) {
-      captureView.webContents.close();
-    }
-    captureView = null;
-    captureViewAttached = false;
-    if (omniboxView && !omniboxView.webContents.isDestroyed()) {
-      omniboxView.webContents.close();
-    }
-    omniboxView = null;
-    omniboxViewAttached = false;
-    omniboxRect = null;
-    omniboxSuggestions = [];
-    omniboxInline = null;
+    safe('glass-dispose', () => {
+      mainGlass?.dispose();
+      mainGlass = null;
+    });
+    safe('permission-queues', () => {
+      for (const partition of [...permissionQueues.keys()]) {
+        disposePermissionQueue(partition);
+      }
+      sharedPermissionStore = null;
+    });
+    safe('confirmations', () => {
+      for (const pending of pendingConfirmations.values()) {
+        clearTimeout(pending.timer);
+        pending.resolve(false);
+      }
+      pendingConfirmations.clear();
+    });
+    safe('capture-view', () => {
+      if (captureView && !captureView.webContents.isDestroyed()) {
+        captureView.webContents.close();
+      }
+      captureView = null;
+      captureViewAttached = false;
+    });
+    safe('hover-preview', destroyHoverPreview);
+    safe('tools-menu', () => {
+      closeToolsMenuOverlay(false);
+      if (toolsMenuView && !toolsMenuView.webContents.isDestroyed()) {
+        toolsMenuView.webContents.close();
+      }
+      toolsMenuView = null;
+      toolsMenuReady = false;
+    });
+    safe('omnibox', () => {
+      if (omniboxView && !omniboxView.webContents.isDestroyed()) {
+        omniboxView.webContents.close();
+      }
+      omniboxView = null;
+      omniboxViewAttached = false;
+      omniboxRect = null;
+      omniboxSuggestions = [];
+      omniboxInline = null;
+      setOmniboxSession(false);
+      if (nativeOmnibox && omniboxStripId !== null) {
+        try {
+          nativeOmnibox.omniboxDestroy(omniboxStripId);
+        } catch {
+          // The strip is going away with the window.
+        }
+      }
+      omniboxStripId = null;
+      nativeOmnibox = null;
+      omniboxNativeShown = false;
+    });
+    safe('sidecar', () => {
+      chatSidecar?.destroy();
+      chatSidecar = null;
+    });
+    safe('tab-runtime', () => {
+      // Only release the map: child views are torn down with the destroyed
+      // window; closing their webContents here races Chromium teardown.
+      tabRuntime.clear();
+    });
     win = null;
     chromeView = null;
     backdropView = null;
-    chatSidecar?.destroy();
-    chatSidecar = null;
-    tabRuntime.clear();
   });
 
   const chromeFirstFrame = waitForFirstPaint(chromeView.webContents);
@@ -5908,6 +6907,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  publishQuiesced = true;
   if (providerCheckTimer) {
     clearInterval(providerCheckTimer);
     providerCheckTimer = null;
@@ -5943,6 +6943,7 @@ app.on('will-quit', () => {
   agentHost = null;
   agentRunManager?.dispose();
   agentRunManager = null;
+  chatStore = null;
   agentRunStore?.close();
   agentRunStore = null;
 });

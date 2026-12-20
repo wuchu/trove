@@ -25,7 +25,18 @@ const TOOLBAR_ROW_HEIGHT = 52;
 export const TOOLBAR_HEIGHT = TITLEBAR_HEIGHT + TOOLBAR_ROW_HEIGHT;
 /** Docked chat column width; the floating sidecar uses the same 400px width. */
 export const CHAT_DOCK_WIDTH = 400;
+/** Capture panel width when the user has never resized it. */
 export const CAPTURE_WIDTH = 320;
+export const CAPTURE_MIN_WIDTH = 280;
+export const CAPTURE_MAX_WIDTH = 720;
+/** Page content floor kept while the window leaves room for the capture panel. */
+export const CAPTURE_CONTENT_MIN_WIDTH = 480;
+
+/** Clamp a persisted Capture panel width to the preferred-width bounds. */
+export function normalizeCapturePanelWidth(value: unknown): number {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? value : CAPTURE_WIDTH;
+  return Math.min(CAPTURE_MAX_WIDTH, Math.max(CAPTURE_MIN_WIDTH, Math.round(numeric)));
+}
 export const OMNIBOX_ROW_HEIGHT = 36;
 export const OMNIBOX_PANEL_PADDING = 8;
 export const OMNIBOX_MAX_ROWS = 8;
@@ -50,6 +61,8 @@ interface WindowSize {
 interface LayoutOptions {
   chatDock?: ChatDock;
   captureOpen?: boolean;
+  /** Persisted preferred Capture panel width; omitted means the 320px default. */
+  captureWidth?: number;
   /** Internal page tabs never host the capture panel. */
   internalTab?: boolean;
 }
@@ -57,10 +70,12 @@ interface LayoutOptions {
 export interface ViewLayout {
   chrome: Rect;
   content: Rect;
-  /** Opaque fallback behind all content views; includes the capture dock, excludes the chat dock. */
+  /** Opaque fallback behind all content views; excludes the chat and capture docks. */
   backdrop: Rect;
   contentTop: number;
   chatRect: Rect | null;
+  /** Capture panel rectangle; null while the panel is closed or an internal tab is active. */
+  captureRect: Rect | null;
 }
 
 function isChatDocked(options: LayoutOptions): boolean {
@@ -74,7 +89,14 @@ function resolveChatWidth(width: number, options: LayoutOptions): number {
 
 function resolveCaptureWidth(width: number, chatWidth: number, options: LayoutOptions): number {
   if (options.captureOpen !== true || options.internalTab === true) return 0;
-  return Math.min(CAPTURE_WIDTH, Math.max(0, width - chatWidth));
+  const available = Math.max(0, width - chatWidth);
+  const preferred = normalizeCapturePanelWidth(options.captureWidth);
+  // Leave the page its content floor whenever the window can still hold both.
+  const effectiveMax = Math.max(
+    CAPTURE_MIN_WIDTH,
+    Math.min(CAPTURE_MAX_WIDTH, available - CAPTURE_CONTENT_MIN_WIDTH)
+  );
+  return Math.min(available, Math.max(CAPTURE_MIN_WIDTH, Math.min(preferred, effectiveMax)));
 }
 
 export function computeLayout(size: WindowSize, options: LayoutOptions = {}): ViewLayout {
@@ -94,11 +116,21 @@ export function computeLayout(size: WindowSize, options: LayoutOptions = {}): Vi
       : null;
 
   const contentRight = Math.max(0, width - chatWidth - captureWidth);
+  const captureRect: Rect | null =
+    captureWidth > 0
+      ? {
+          x: contentRight,
+          y: contentTop,
+          width: captureWidth,
+          height: Math.max(0, height - contentTop),
+        }
+      : null;
 
   return {
     chrome: { x: 0, y: 0, width, height },
     contentTop,
     chatRect,
+    captureRect,
     content: {
       x: 0,
       y: contentTop,
@@ -108,7 +140,7 @@ export function computeLayout(size: WindowSize, options: LayoutOptions = {}): Vi
     backdrop: {
       x: 0,
       y: contentTop,
-      width: Math.max(0, width - chatWidth),
+      width: contentRight,
       height: Math.max(0, height - contentTop),
     },
   };
@@ -152,19 +184,41 @@ export function computePermissionBubbleRect(input: Rect, height: number, size: W
 }
 
 export function computeCapturePanel(size: WindowSize, options: LayoutOptions = {}): Rect | null {
-  if (options.captureOpen !== true || options.internalTab === true) return null;
+  return computeLayout(size, options).captureRect;
+}
 
-  const width = Math.max(0, Math.floor(size.width));
-  const height = Math.max(0, Math.floor(size.height));
-  const chatWidth = resolveChatWidth(width, options);
-  const panelWidth = resolveCaptureWidth(width, chatWidth, options);
-  if (panelWidth <= 0) return null;
-  const right = width - chatWidth;
+export const TOOLS_MENU_WIDTH = 240;
+export const TOOLS_MENU_ROW_HEIGHT = 34;
+export const TOOLS_MENU_DIVIDER_HEIGHT = 13;
+export const TOOLS_MENU_PANEL_PADDING = 8;
+export const TOOLS_MENU_GAP = 4;
 
-  return {
-    x: Math.max(0, right - panelWidth),
-    y: TOOLBAR_HEIGHT,
-    width: panelWidth,
-    height: Math.max(0, height - TOOLBAR_HEIGHT),
-  };
+/** Height of the tools-menu card for the given rows (dividers count separately). */
+export function toolsMenuContentHeight(items: { dividerBefore?: boolean }[]): number {
+  const rows = Math.max(0, items.length);
+  const dividers = items.filter((item) => item.dividerBefore).length;
+  return (
+    rows * TOOLS_MENU_ROW_HEIGHT + dividers * TOOLS_MENU_DIVIDER_HEIGHT + TOOLS_MENU_PANEL_PADDING
+  );
+}
+
+/**
+ * Position the tools-menu overlay hanging from the More (three-dot) button,
+ * right-aligned to its right edge, clamped to the window, sized by the menu rows.
+ */
+export function computeToolsMenuRect(
+  anchor: Rect,
+  items: { dividerBefore?: boolean }[],
+  size: WindowSize
+): Rect {
+  const windowWidth = Math.max(0, Math.floor(size.width));
+  const windowHeight = Math.max(0, Math.floor(size.height));
+  const width = Math.min(TOOLS_MENU_WIDTH, windowWidth);
+  const x = Math.min(
+    Math.max(0, Math.round(anchor.x + anchor.width) - width),
+    Math.max(0, windowWidth - width)
+  );
+  const y = Math.max(0, Math.round(anchor.y + anchor.height + TOOLS_MENU_GAP));
+  const height = Math.min(toolsMenuContentHeight(items), Math.max(0, windowHeight - y));
+  return { x, y, width, height };
 }

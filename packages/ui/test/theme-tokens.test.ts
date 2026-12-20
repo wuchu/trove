@@ -72,20 +72,22 @@ describe('theme palettes', () => {
     });
   });
 
-  it('pins the clear-glass tints for both themes', () => {
+  it('pins the clear-glass tints and the shared chrome band for both themes', () => {
     expect(lightTheme).toMatchObject({
-      GlassChromeTint: '#EFEFEE66',
-      GlassChatTint: '#EFEFEEB8',
+      GlassChromeTint: '#E3E2DD99',
       GlassAddressTint: '#FFFFFF8C',
       GlassEdge: '#FFFFFFCC',
-      GlassHighlight: '#FFFFFF66',
+      ChromeBandSurface: '#00000033',
+      ChromeBandInk: '#FFFFFF',
+      TabRestSurface: '#8080801A',
     });
     expect(darkTheme).toMatchObject({
-      GlassChromeTint: '#000000A6',
-      GlassChatTint: '#1F1F1FB8',
+      GlassChromeTint: '#00000080',
       GlassAddressTint: '#2E2E2E99',
       GlassEdge: '#FFFFFF33',
-      GlassHighlight: '#FFFFFF1A',
+      ChromeBandSurface: '#0000004D',
+      ChromeBandInk: '#FFFFFF',
+      TabRestSurface: '#80808026',
     });
   });
 });
@@ -125,15 +127,32 @@ describe('css variable contract', () => {
 });
 
 describe('glass surface wiring', () => {
-  it('tints the chrome bands only under the window-glass class', () => {
+  it('tints both chrome bands under the window-glass class', () => {
     expect(SHELL_CSS).toContain('body.window-glass #titleband');
+    expect(SHELL_CSS).toContain('body.window-glass #toolbar');
     expect(SHELL_CSS).not.toContain('#nav-rail');
-    expect(SHELL_CSS).toContain('body.window-glass .tab.active');
+    expect(SHELL_CSS).not.toContain('body.window-glass .tab.active');
+  });
+
+  it('paints the active tab from the chrome band and inactive tabs from the grey rest token', () => {
+    expect(SHELL_CSS).toContain('--chrome-band-surface');
+    expect(SHELL_CSS).toContain('--chrome-band-ink');
+    expect(SHELL_CSS).toContain('--tab-rest-surface');
+    expect(SHELL_CSS).not.toContain('--tab-active-surface');
+    expect(SHELL_CSS).not.toContain('--glass-tab-rest');
+    expect(SHELL_CSS).not.toContain('--glass-highlight');
   });
 
   it('gives the address field a glass chip with an opaque fallback', () => {
     expect(SHELL_CSS).toContain('body.window-glass #address');
     expect(SHELL_CSS).toContain('--glass-address-tint');
+  });
+
+  it('paints the capture panel with the chrome field and active-tab band', () => {
+    expect(SHELL_CSS).toContain('body.capture-panel-page.window-glass');
+    expect(SHELL_CSS).toContain(
+      'background-image: linear-gradient(var(--chrome-band-surface), var(--chrome-band-surface))'
+    );
   });
 
   it('has an opaque reduced-transparency fallback for chrome and chat', () => {
@@ -145,5 +164,15 @@ describe('glass surface wiring', () => {
   it('makes the chat canvas transparent under data-glass', () => {
     expect(CHAT_CSS).toContain(".chat-root[data-glass='true']");
     expect(CHAT_CSS).toContain('--chat-canvas: transparent');
+  });
+
+  it('tints the chat surface like the active tab', () => {
+    expect(CHAT_CSS).toContain('background-color: var(--glass-chrome-tint)');
+    expect(CHAT_CSS).toContain('var(--chrome-band-surface)');
+  });
+
+  it('draws a hairline between a docked chat and the open capture panel', () => {
+    expect(CHAT_CSS).toContain("[data-capture-neighbor='true']");
+    expect(CHAT_CSS).toContain('border-left: 1px solid var(--chat-line)');
   });
 });

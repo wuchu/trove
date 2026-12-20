@@ -2,7 +2,7 @@ import type { GlassBackend, GlassState } from '../ipc/contract';
 
 export type GlassStyle = 'regular' | 'clear';
 
-/** `clear` is the product default; `regular` is a runtime comparison opt-in. */
+/** `clear` is the product default for the chrome; the Copilot window opts into `regular`. */
 export function resolveGlassStyle(env: NodeJS.ProcessEnv = process.env): GlassStyle {
   return env.BMR_GLASS_STYLE?.toLowerCase() === 'regular' ? 'regular' : 'clear';
 }

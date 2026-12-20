@@ -5,12 +5,11 @@ import path from 'path';
 import {
   DEFAULT_APP_CONFIG,
   DEFAULT_TASK_CONCURRENCY,
-  DEFAULT_VIDEO_CAPTURE_MODE,
-  DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST,
+  LEGACY_DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST,
   MAX_TASK_CONCURRENCY,
   migrateLegacyScheduling,
   normalizeAppConfig,
-  normalizeVideoCaptureModeByHost,
+  normalizeVideoCaptureByHost,
   type AppConfig,
 } from '../src/types';
 import { ConfigStore } from '../src/config-store';
@@ -157,58 +156,124 @@ describe('task concurrency configuration', () => {
   });
 });
 
+describe('portrait rotation legacy key', () => {
+  it('is absent from the current config shape', () => {
+    expect('portraitRotateByHost' in DEFAULT_APP_CONFIG).toBe(false);
+    expect('portraitRotateByHost' in normalizeAppConfig(configWith({}))).toBe(false);
+  });
+
+  it('is tolerated and dropped when loading an older config file', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'app-config-rotate-legacy-'));
+    try {
+      fs.writeFileSync(
+        path.join(workspace, 'config.json'),
+        JSON.stringify({ ...DEFAULT_APP_CONFIG, portraitRotateByHost: { 'douyin.com': true } })
+      );
+      const store = new ConfigStore(workspace);
+      const loaded = store.load();
+      expect('portraitRotateByHost' in loaded).toBe(false);
+
+      store.update({ language: 'en-US' });
+      const persisted = JSON.parse(
+        fs.readFileSync(path.join(workspace, 'config.json'), 'utf-8')
+      ) as Record<string, unknown>;
+      expect(persisted.portraitRotateByHost).toBeUndefined();
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('video capture mode configuration', () => {
-  it('defaults to re-download with Douyin overrides', () => {
-    expect(DEFAULT_APP_CONFIG.videoCaptureMode).toBe(DEFAULT_VIDEO_CAPTURE_MODE);
-    expect(DEFAULT_APP_CONFIG.videoCaptureModeByHost).toEqual(DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST);
-    expect(DEFAULT_APP_CONFIG.videoCaptureModeByHost['douyin.com']).toBe('buffer-only');
+  it('captures no video until a domain is configured', () => {
+    expect(DEFAULT_APP_CONFIG.videoCaptureByHost).toEqual({});
+    expect(DEFAULT_APP_CONFIG.captureVideos).toBe(true);
   });
 
-  it('rejects unknown modes and falls back to the global default', () => {
-    const normalized = normalizeAppConfig(
-      configWith({ videoCaptureMode: 'unknown' as unknown as AppConfig['videoCaptureMode'] })
-    );
-    expect(normalized.videoCaptureMode).toBe(DEFAULT_VIDEO_CAPTURE_MODE);
-  });
-
-  it('normalizes host suffixes and drops invalid entries', () => {
-    const normalized = normalizeVideoCaptureModeByHost({
-      '*.Example.COM': 'buffer-only',
-      '.douyin.com': 're-download',
-      invalid: 'sometimes',
-      '': 'buffer-only',
+  it('normalizes per-domain entries and drops invalid ones', () => {
+    const normalized = normalizeVideoCaptureByHost({
+      '*.Example.COM': { mode: 'buffer-only', fillGaps: true },
+      '.douyin.com': { mode: 're-download' },
+      invalid: { mode: 'sometimes', fillGaps: true },
+      malformed: 'buffer-only',
+      '': { mode: 'buffer-only', fillGaps: true },
     });
 
     expect(normalized).toEqual({
-      'example.com': 'buffer-only',
-      'douyin.com': 're-download',
+      'example.com': { mode: 'buffer-only', fillGaps: true },
+      'douyin.com': { mode: 're-download', fillGaps: false },
     });
   });
 
-  it('defaults optional gap filling to on and preserves an explicit opt-out', () => {
-    expect(DEFAULT_APP_CONFIG.videoAssemblyFillGaps).toBe(true);
-    expect(
-      normalizeAppConfig(configWith({ videoAssemblyFillGaps: false })).videoAssemblyFillGaps
-    ).toBe(false);
-
-    const legacy = { ...DEFAULT_APP_CONFIG } as Partial<AppConfig>;
-    delete legacy.videoAssemblyFillGaps;
-    expect(normalizeAppConfig(legacy as AppConfig).videoAssemblyFillGaps).toBe(true);
-
-    expect(
-      normalizeAppConfig(configWith({ videoAssemblyFillGaps: 'yes' as unknown as boolean }))
-        .videoAssemblyFillGaps
-    ).toBe(true);
+  it('treats a missing or non-object map as no configured domains', () => {
+    expect(normalizeVideoCaptureByHost(null)).toEqual({});
+    expect(normalizeVideoCaptureByHost('douyin.com')).toEqual({});
+    expect(normalizeVideoCaptureByHost({})).toEqual({});
   });
 
-  it('accepts an empty override map', () => {
-    expect(normalizeVideoCaptureModeByHost({})).toEqual({});
+  it('drops the untouched legacy defaults so video starts off', () => {
+    const migrated = migrateLegacyScheduling({
+      videoCaptureModeByHost: { ...LEGACY_DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST },
+      videoAssemblyFillGaps: true,
+    });
+
+    expect(migrated.videoCaptureByHost).toEqual({});
+    expect('videoCaptureModeByHost' in migrated).toBe(false);
+    expect('videoAssemblyFillGaps' in migrated).toBe(false);
   });
 
-  it('falls back to the built-in overrides for non-object values', () => {
-    expect(normalizeVideoCaptureModeByHost(null)).toEqual(DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST);
-    expect(normalizeVideoCaptureModeByHost('douyin.com')).toEqual(
-      DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST
-    );
+  it('keeps a legacy map the user edited and carries the legacy gap-fill choice', () => {
+    const migrated = migrateLegacyScheduling({
+      videoCaptureModeByHost: { 'example.com': 'buffer-only' },
+      videoAssemblyFillGaps: false,
+    });
+
+    expect(migrated.videoCaptureByHost).toEqual({
+      'example.com': { mode: 'buffer-only', fillGaps: false },
+    });
+  });
+
+  it('prefers an explicit per-domain map over legacy fields', () => {
+    const migrated = migrateLegacyScheduling({
+      videoCaptureByHost: { 'example.com': { mode: 're-download', fillGaps: true } },
+      videoCaptureModeByHost: { 'legacy.com': 'buffer-only' },
+      videoAssemblyFillGaps: false,
+    });
+
+    expect(migrated.videoCaptureByHost).toEqual({
+      'example.com': { mode: 're-download', fillGaps: true },
+    });
+  });
+
+  it('loads a legacy config.json and persists only the per-domain shape', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'app-config-video-'));
+    try {
+      fs.writeFileSync(
+        path.join(workspace, 'config.json'),
+        JSON.stringify({
+          videoCaptureModeByHost: { 'example.com': 'buffer-only' },
+          videoAssemblyFillGaps: false,
+        })
+      );
+
+      const store = new ConfigStore(workspace);
+      const loaded = store.load();
+
+      expect(loaded.videoCaptureByHost).toEqual({
+        'example.com': { mode: 'buffer-only', fillGaps: false },
+      });
+
+      store.update({ language: 'en-US' });
+      const persisted = JSON.parse(
+        fs.readFileSync(path.join(workspace, 'config.json'), 'utf-8')
+      ) as Record<string, unknown>;
+      expect(persisted.videoCaptureModeByHost).toBeUndefined();
+      expect(persisted.videoAssemblyFillGaps).toBeUndefined();
+      expect(persisted.videoCaptureByHost).toEqual({
+        'example.com': { mode: 'buffer-only', fillGaps: false },
+      });
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });

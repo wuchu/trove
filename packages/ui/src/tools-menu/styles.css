@@ -1,0 +1,85 @@
+@import '../styles/tokens.css';
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+}
+
+body.tools-menu-page {
+  overflow: hidden;
+  color: var(--fg);
+  font:
+    13px/1.4 -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  user-select: none;
+}
+
+.tools-menu-panel {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
+}
+
+.tools-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tools-menu-row:hover:not(:disabled),
+.tools-menu-row:focus-visible:not(:disabled) {
+  background: var(--interactive-hover);
+  outline: none;
+}
+
+.tools-menu-row.disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.45;
+}
+
+.tools-menu-icon {
+  display: inline-flex;
+  width: 16px;
+  justify-content: center;
+  color: inherit;
+}
+
+.tools-menu-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools-menu-shortcut {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tools-menu-divider {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--line);
+}

@@ -33,10 +33,9 @@ import type {
   BackendInfo,
   BackendRequestResult,
   BackendState,
-  CandidatePreviewInput,
-  CandidatePreviewResult,
   CaptureSessionSnapshot,
   CaptureStateSnapshot,
+  CaptureHoverPreviewInput,
   ChatDock,
   ChatPermissionMode,
   ChatApprovalDecision,
@@ -51,7 +50,6 @@ import type {
   CopilotState,
   FindResultState,
   GlassState,
-  MediaCandidate,
   NavigationState,
   OmniboxAcceptInput,
   OmniboxPreferenceResult,
@@ -64,7 +62,6 @@ import type {
   OmniboxSuggestionKind,
   PanelState,
   PanelStateResult,
-  PageScanResult,
   PermissionBubbleState,
   PermissionQueueSnapshot,
   PermissionRequestState,
@@ -79,6 +76,12 @@ import type {
   ToolCatalogResult,
   ToolCatalogSnapshot,
   ToolCategoryId,
+  ToolsMenuAction,
+  ToolsMenuItemIcon,
+  ToolsMenuItemKey,
+  ToolsMenuItemModel,
+  ToolsMenuSnapshot,
+  ToolsMenuStateInput,
   ToolsEventPayload,
   SkillCatalog,
   SkillCatalogEntry,
@@ -130,10 +133,9 @@ export type {
   BackendInfo,
   BackendRequestResult,
   BackendState,
-  CandidatePreviewInput,
-  CandidatePreviewResult,
   CaptureSessionSnapshot,
   CaptureStateSnapshot,
+  CaptureHoverPreviewInput,
   ChatDock,
   ChatPermissionMode,
   ChatApprovalDecision,
@@ -148,7 +150,6 @@ export type {
   CopilotState,
   FindResultState,
   GlassState,
-  MediaCandidate,
   NavigationState,
   OmniboxAcceptInput,
   OmniboxPreferenceResult,
@@ -161,7 +162,6 @@ export type {
   OmniboxSuggestionKind,
   PanelState,
   PanelStateResult,
-  PageScanResult,
   PermissionBubbleState,
   PermissionQueueSnapshot,
   PermissionRequestState,
@@ -176,6 +176,12 @@ export type {
   ToolCatalogResult,
   ToolCatalogSnapshot,
   ToolCategoryId,
+  ToolsMenuAction,
+  ToolsMenuItemIcon,
+  ToolsMenuItemKey,
+  ToolsMenuItemModel,
+  ToolsMenuSnapshot,
+  ToolsMenuStateInput,
   ToolsEventPayload,
   SkillCatalog,
   SkillCatalogEntry,
@@ -197,14 +203,6 @@ export interface IpcResult {
   error?: string;
 }
 
-interface CaptureScanResult extends IpcResult {
-  result?: PageScanResult;
-}
-
-interface CaptureSaveResult extends IpcResult {
-  result?: unknown;
-}
-
 interface SessionSetProfileResult extends IpcResult {
   info?: SessionInfo;
 }
@@ -213,7 +211,7 @@ interface ClearSiteDataResult extends IpcResult {
   error?: string;
 }
 
-interface LaunchAtLoginResult extends IpcResult {
+interface PreferencesResult extends IpcResult {
   preferences?: AppPreferences;
 }
 
@@ -269,12 +267,9 @@ export interface DesktopApi {
 
   captureStart(tabId?: string): Promise<IpcResult>;
   captureStop(tabId?: string): Promise<IpcResult>;
-  captureSetVideoMode(mode: string, tabId?: string): Promise<IpcResult>;
-  captureSetGapFill(enabled: boolean, tabId?: string): Promise<IpcResult>;
   captureGetState(tabId?: string): Promise<CaptureStateSnapshot | null>;
-  captureScan(tabId?: string): Promise<CaptureScanResult>;
-  captureSaveCandidates(candidates: unknown[], tabId?: string): Promise<CaptureSaveResult>;
-  capturePreviewCandidate(input: CandidatePreviewInput): Promise<CandidatePreviewResult>;
+  captureHoverPreview(input: CaptureHoverPreviewInput): Promise<IpcResult>;
+  captureHoverPreviewHide(): Promise<IpcResult>;
 
   backendGetState(): Promise<BackendState | null>;
   backendGetInfo(): Promise<BackendInfo | null>;
@@ -335,12 +330,16 @@ export interface DesktopApi {
   agentPickWorkspace(): Promise<AgentWorkspacePickResult>;
   appGetPreferences(): Promise<AppPreferences>;
   setTheme(input: ThemeStateInput): Promise<IpcResult & { resolved?: 'light' | 'dark' }>;
-  appSetLaunchAtLogin(enabled: boolean): Promise<LaunchAtLoginResult>;
-  appSetLanguage(language: AppLanguage | null): Promise<LaunchAtLoginResult>;
+  appSetLaunchAtLogin(enabled: boolean): Promise<PreferencesResult>;
+  appSetLanguage(language: AppLanguage | null): Promise<PreferencesResult>;
+  appSetKeychainAutofill(enabled: boolean): Promise<PreferencesResult>;
   appGetHostLocale(): Promise<string | null>;
   appSetPanelState(panel: 'chat' | 'capture', open: boolean): Promise<PanelActionResult>;
   appGetPanelState(): Promise<PanelStateResult>;
+  capturePanelSetWidth(width: number, commit: boolean): Promise<IpcResult & { width?: number }>;
   setChromePopover(open: boolean): Promise<IpcResult>;
+  toolsMenuState(input: ToolsMenuStateInput): Promise<IpcResult>;
+  toolsMenuAction(action: ToolsMenuAction): Promise<IpcResult>;
 
   getWindowChrome(): Promise<WindowChromeState>;
   getGlass(): Promise<GlassState>;
@@ -348,9 +347,11 @@ export interface DesktopApi {
 
   omniboxQuery(input: OmniboxQueryInput): Promise<OmniboxQueryResult>;
   omniboxSnapshot(): Promise<OmniboxSnapshotResult>;
+  omniboxSession(active: boolean): Promise<IpcResult>;
   omniboxAccept(input: OmniboxAcceptInput): Promise<IpcResult>;
   omniboxHighlight(index: number): Promise<IpcResult>;
   omniboxClose(): Promise<IpcResult>;
+  omniboxContextMenu(point: { x: number; y: number }): Promise<IpcResult>;
   omniboxRemoveHistory(url: string): Promise<OmniboxQueryResult>;
   omniboxClearHistory(): Promise<OmniboxQueryResult>;
   omniboxSetSearchEngine(engine: SearchEngineId): Promise<OmniboxPreferenceResult>;
@@ -412,9 +413,12 @@ export interface DesktopApi {
   onPanels(callback: (state: PanelState) => void): () => void;
   onWindowChrome(callback: (state: WindowChromeState) => void): () => void;
   onGlass(callback: (state: GlassState) => void): () => void;
+  onToolsMenuSnapshot(callback: (snapshot: ToolsMenuSnapshot) => void): () => void;
+  onToolsMenuAction(callback: (action: ToolsMenuAction) => void): () => void;
   onOmniboxResults(callback: (results: OmniboxResults) => void): () => void;
   onOmniboxHighlight(callback: (index: number) => void): () => void;
   onOmniboxClosed(callback: () => void): () => void;
+  onOmniboxPasteAndGo(callback: (text: string) => void): () => void;
   onAutomations(callback: (payload: AutomationEventPayload) => void): () => void;
   onTools(callback: (payload: ToolsEventPayload) => void): () => void;
   onSkills(callback: (payload: SkillsEventPayload) => void): () => void;

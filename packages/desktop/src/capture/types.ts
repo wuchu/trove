@@ -20,7 +20,7 @@ export interface CaptureConfig {
 
 export const DEFAULT_CAPTURE_CONFIG: CaptureConfig = {
   videoMode: 'off',
-  gapFill: true,
+  gapFill: false,
   captureVideos: true,
   enabledVideoTypes: ['video/mp4', 'video/webm'],
   maxImageBytes: 50 * 1024 * 1024,
@@ -66,6 +66,24 @@ export interface CaptureMediaItem {
   duplicate?: boolean;
 }
 
+export type CaptureOutcomeStatus = 'saved' | 'skipped' | 'failed' | 'processing';
+
+export interface CaptureActivityEntry {
+  id: string;
+  status: CaptureOutcomeStatus;
+  kind: string;
+  at: string;
+  sourceUrl: string;
+  pageUrl?: string;
+  mimeType?: string;
+  size?: number;
+  hash?: string;
+  reason?: string;
+  duplicate?: boolean;
+  width?: number;
+  height?: number;
+}
+
 export interface CaptureSessionSnapshot {
   tabId: string;
   status: CaptureStatus;
@@ -82,6 +100,7 @@ export interface CaptureSessionSnapshot {
   counters: CaptureCounters;
   events: CaptureEvent[];
   recentItems: CaptureMediaItem[];
+  activity: CaptureActivityEntry[];
 }
 
 export interface SaveMediaInput {
@@ -126,13 +145,16 @@ export interface PageScanResult {
   capped: number;
 }
 
-export interface CandidatePreviewInput {
-  tabId?: string;
-  url: string;
-  pageUrl?: string;
+export interface CaptureHoverPreviewInput {
+  /** Image source; omitted when the entry has no previewable image. */
+  url?: string;
+  /** Show the error icon instead of an image. */
+  error?: boolean;
+  width: number;
+  height: number;
+  /** Row top edge relative to the capture panel viewport. */
+  anchorTop: number;
 }
-
-export type CandidatePreviewResult = { ok: true; dataUrl: string } | { ok: false; error: string };
 
 export interface CompletedTrack {
   bytes: Buffer;

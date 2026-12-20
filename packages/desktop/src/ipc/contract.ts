@@ -1,11 +1,7 @@
 import type {
-  CandidatePreviewInput,
-  CandidatePreviewResult,
   CaptureSessionSnapshot,
   CaptureTargetKind,
-  MediaCandidate,
-  PageScanResult,
-  VideoMode,
+  CaptureHoverPreviewInput,
 } from '../capture/types';
 import type { AgentProfile } from '../session/profiles';
 import type { AgentRun, AgentRunEvent, AgentRunEventRecord, AgentStep } from '../agent/types';
@@ -19,14 +15,7 @@ import type { BackendState } from '../backend/types';
 
 export type { CrashRecord };
 
-export type {
-  CandidatePreviewInput,
-  CandidatePreviewResult,
-  CaptureSessionSnapshot,
-  MediaCandidate,
-  PageScanResult,
-  VideoMode,
-};
+export type { CaptureSessionSnapshot, CaptureHoverPreviewInput };
 export type { CaptureTargetKind };
 
 export type CaptureStateSnapshot = CaptureSessionSnapshot;
@@ -73,12 +62,9 @@ export const IPC = {
   openDevTools: 'desktop:open-devtools',
   captureStart: 'desktop:capture-start',
   captureStop: 'desktop:capture-stop',
-  captureSetVideoMode: 'desktop:capture-set-video-mode',
-  captureSetGapFill: 'desktop:capture-set-gap-fill',
   captureGetState: 'desktop:capture-get-state',
-  captureScan: 'desktop:capture-scan',
-  captureSaveCandidates: 'desktop:capture-save-candidates',
-  capturePreviewCandidate: 'desktop:capture-preview-candidate',
+  captureHoverPreview: 'desktop:capture-hover-preview',
+  captureHoverPreviewHide: 'desktop:capture-hover-preview-hide',
   backendGetState: 'desktop:backend-get-state',
   backendGetInfo: 'desktop:backend-get-info',
   backendRequest: 'desktop:backend-request',
@@ -144,20 +130,29 @@ export const IPC = {
   confirmRespond: 'desktop:confirm-respond',
   appSetPanelState: 'desktop:app-set-panel-state',
   appGetPanelState: 'desktop:app-get-panel-state',
+  capturePanelWidth: 'desktop:capture-panel-width',
   appGetPreferences: 'desktop:app-get-preferences',
   appSetTheme: 'desktop:app-set-theme',
   appSetLaunchAtLogin: 'desktop:app-set-launch-at-login',
   appSetLanguage: 'desktop:app-set-language',
+  appSetKeychainAutofill: 'desktop:app-set-keychain-autofill',
+  keychainAutofillState: 'desktop:keychain-autofill-state',
+  keychainFillList: 'desktop:keychain-fill-list',
+  keychainFill: 'desktop:keychain-fill',
   appGetHostLocale: 'desktop:app-get-host-locale',
   windowGetChrome: 'desktop:window-get-chrome',
   windowGetGlass: 'desktop:window-get-glass',
   windowToggleZoom: 'desktop:window-toggle-zoom',
   chromePopover: 'desktop:chrome-popover',
+  toolsMenuState: 'desktop:tools-menu-state',
+  toolsMenuAction: 'desktop:tools-menu-action',
   omniboxQuery: 'desktop:omnibox-query',
   omniboxSnapshot: 'desktop:omnibox-snapshot',
+  omniboxSession: 'desktop:omnibox-session',
   omniboxAccept: 'desktop:omnibox-accept',
   omniboxHighlight: 'desktop:omnibox-highlight',
   omniboxClose: 'desktop:omnibox-close',
+  omniboxContextMenu: 'desktop:omnibox-context-menu',
   omniboxRemoveHistory: 'desktop:omnibox-remove-history',
   omniboxClearHistory: 'desktop:omnibox-clear-history',
   omniboxSetSearchEngine: 'desktop:omnibox-set-search-engine',
@@ -201,15 +196,21 @@ export const EVENTS = {
   omniboxResults: 'desktop:omnibox-results',
   omniboxHighlight: 'desktop:omnibox-highlight-event',
   omniboxClosed: 'desktop:omnibox-closed',
+  omniboxPasteAndGo: 'desktop:omnibox-paste-and-go',
+  toolsMenuSnapshot: 'desktop:tools-menu-snapshot',
+  toolsMenuActionEvent: 'desktop:tools-menu-action-event',
   automations: 'desktop:automations',
   tools: 'desktop:tools',
   skills: 'desktop:skills',
+  keychainAutofillChanged: 'desktop:keychain-autofill-changed',
 } as const;
 
 export interface NavigationState {
   url: string;
   title: string;
   loading: boolean;
+  /** 0–1 estimate of the active tab's page load; 0 when idle. */
+  loadProgress: number;
   canGoBack: boolean;
   canGoForward: boolean;
   error: string | null;
@@ -342,13 +343,52 @@ export interface AppPreferences {
   chatSelection: ChatSelection | null;
   chatPermissionMode: ChatPermissionMode;
   captureOpen: boolean;
+  /** Persisted preferred Capture panel width; the effective width is clamped at layout time. */
+  capturePanelWidth: number;
   searchEngine: SearchEngineId;
   themeMode: ThemeMode;
   language: AppLanguage | null;
+  keychainAutofill: boolean;
   disabledTools: string[];
   disabledSkills: string[];
   automationSeedVersion: number;
   sitePermissions: SitePermissionDecision[];
+}
+
+export interface KeychainAutofillLabels {
+  fill: string;
+  noAccounts: string;
+  loading: string;
+  denied: string;
+  notFound: string;
+  timeout: string;
+  unavailable: string;
+  failed: string;
+}
+
+export interface KeychainAutofillState {
+  enabled: boolean;
+  labels: KeychainAutofillLabels;
+}
+
+export interface KeychainFillListResult {
+  ok: boolean;
+  accounts?: string[];
+}
+
+export type KeychainFillReason =
+  | 'unavailable'
+  | 'invalid'
+  | 'not-found'
+  | 'denied'
+  | 'timeout'
+  | 'failed';
+
+export interface KeychainFillResult {
+  ok: boolean;
+  username?: string;
+  password?: string;
+  reason?: KeychainFillReason;
 }
 
 export interface OmniboxRect {
@@ -356,6 +396,100 @@ export interface OmniboxRect {
   y: number;
   width: number;
   height: number;
+}
+
+export type ToolsMenuItemKey = 'find' | 'zoom-out' | 'zoom-in' | 'zoom-reset';
+
+export type ToolsMenuItemIcon = 'search' | 'zoom-out' | 'zoom-in' | 'reset' | 'check';
+
+export interface ToolsMenuItemModel {
+  key: ToolsMenuItemKey;
+  label: string;
+  icon: ToolsMenuItemIcon;
+  shortcut?: string;
+  dividerBefore?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+}
+
+export interface ToolsMenuSnapshot {
+  items: ToolsMenuItemModel[];
+  /** The More (three-dot) toolbar button rect in window coordinates. */
+  anchor: OmniboxRect;
+}
+
+export type ToolsMenuStateInput = { open: false } | { open: true; snapshot: ToolsMenuSnapshot };
+
+export type ToolsMenuAction = { type: 'select'; key: ToolsMenuItemKey } | { type: 'close' };
+
+const TOOLS_MENU_LABEL_MAX_LENGTH = 96;
+const TOOLS_MENU_SHORTCUT_MAX_LENGTH = 8;
+const TOOLS_MENU_ITEM_KEYS: ToolsMenuItemKey[] = ['find', 'zoom-out', 'zoom-in', 'zoom-reset'];
+const TOOLS_MENU_ITEM_ICONS: ToolsMenuItemIcon[] = [
+  'search',
+  'zoom-out',
+  'zoom-in',
+  'reset',
+  'check',
+];
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** Parses the untrusted tools-menu state push; returns null when unusable. */
+export function normalizeToolsMenuStateInput(raw: unknown): ToolsMenuStateInput | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const input = raw as { open?: unknown; snapshot?: unknown };
+  if (typeof input.open !== 'boolean') return null;
+  if (!input.open) return { open: false };
+  const snapshot = input.snapshot as { items?: unknown; anchor?: unknown } | undefined;
+  const rawItems = Array.isArray(snapshot?.items) ? snapshot?.items : null;
+  const rawAnchor = snapshot?.anchor as Record<string, unknown> | undefined;
+  if (!rawItems || rawItems.length === 0 || typeof rawAnchor !== 'object' || rawAnchor === null) {
+    return null;
+  }
+  const x = finiteNumber(rawAnchor.x);
+  const y = finiteNumber(rawAnchor.y);
+  const width = finiteNumber(rawAnchor.width);
+  const height = finiteNumber(rawAnchor.height);
+  if (x === null || y === null || width === null || height === null) return null;
+  const items: ToolsMenuItemModel[] = [];
+  for (const rawItem of rawItems) {
+    const item = rawItem as Record<string, unknown> | null;
+    if (typeof item !== 'object' || item === null) continue;
+    if (!TOOLS_MENU_ITEM_KEYS.includes(item.key as ToolsMenuItemKey)) continue;
+    if (typeof item.label !== 'string' || !item.label) continue;
+    if (!TOOLS_MENU_ITEM_ICONS.includes(item.icon as ToolsMenuItemIcon)) continue;
+    items.push({
+      key: item.key as ToolsMenuItemKey,
+      label: item.label.slice(0, TOOLS_MENU_LABEL_MAX_LENGTH),
+      icon: item.icon as ToolsMenuItemIcon,
+      ...(typeof item.shortcut === 'string'
+        ? { shortcut: item.shortcut.slice(0, TOOLS_MENU_SHORTCUT_MAX_LENGTH) }
+        : {}),
+      ...(item.dividerBefore === true ? { dividerBefore: true } : {}),
+      ...(item.checked === true ? { checked: true } : {}),
+      ...(item.disabled === true ? { disabled: true } : {}),
+    });
+  }
+  if (!items.length) return null;
+  if (items.length > 12) return null;
+  return {
+    open: true,
+    snapshot: { items, anchor: { x, y, width, height } },
+  };
+}
+
+/** Parses the untrusted tools-menu action reported by the panel. */
+export function normalizeToolsMenuAction(raw: unknown): ToolsMenuAction | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const action = raw as { type?: unknown; key?: unknown };
+  if (action.type === 'close') return { type: 'close' };
+  if (action.type === 'select' && TOOLS_MENU_ITEM_KEYS.includes(action.key as ToolsMenuItemKey)) {
+    return { type: 'select', key: action.key as ToolsMenuItemKey };
+  }
+  return null;
 }
 
 export type OmniboxSuggestionKind = 'search' | 'url' | 'tab' | 'history';
@@ -793,49 +927,36 @@ export function isAllowedNavigationUrl(raw: string): boolean {
   return normalizeNavigationUrl(raw) !== null;
 }
 
-export function isVideoMode(value: unknown): value is VideoMode {
-  return value === 'off' || value === 're-download' || value === 'buffer-only';
-}
+export function sanitizeHoverPreviewInput(raw: unknown): CaptureHoverPreviewInput | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const width =
+    typeof record.width === 'number' && Number.isFinite(record.width)
+      ? Math.round(record.width)
+      : null;
+  const height =
+    typeof record.height === 'number' && Number.isFinite(record.height)
+      ? Math.round(record.height)
+      : null;
+  const anchorTop =
+    typeof record.anchorTop === 'number' && Number.isFinite(record.anchorTop)
+      ? Math.round(record.anchorTop)
+      : null;
+  if (width === null || height === null || anchorTop === null) return null;
+  if (width < 40 || width > 2000 || height < 40 || height > 2000) return null;
+  if (anchorTop < 0 || anchorTop > 20000) return null;
 
-export function sanitizeCandidates(raw: unknown): MediaCandidate[] | null {
-  if (!Array.isArray(raw)) return null;
-
-  const candidates: MediaCandidate[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const candidate = item as Record<string, unknown>;
-    if (
-      typeof candidate.url !== 'string' ||
-      typeof candidate.pageUrl !== 'string' ||
-      typeof candidate.kind !== 'string'
-    ) {
-      continue;
-    }
-    candidates.push({
-      id: typeof candidate.id === 'string' ? candidate.id : `${candidate.kind}:${candidate.url}`,
-      kind: candidate.kind,
-      url: candidate.url,
-      pageUrl: candidate.pageUrl,
-      width: typeof candidate.width === 'number' ? candidate.width : undefined,
-      height: typeof candidate.height === 'number' ? candidate.height : undefined,
-      label: typeof candidate.label === 'string' ? candidate.label : undefined,
-      mimeType: typeof candidate.mimeType === 'string' ? candidate.mimeType : undefined,
-    });
-    if (candidates.length >= 300) break;
+  const error = record.error === true;
+  const rawUrl = typeof record.url === 'string' ? record.url.trim() : '';
+  if (!error) {
+    if (rawUrl.length === 0 || rawUrl.length > 8192) return null;
+    if (!/^(https?:|data:)/i.test(rawUrl)) return null;
   }
-
-  return candidates.length > 0 ? candidates : null;
-}
-
-export function sanitizeCandidatePreviewInput(raw: unknown): CandidatePreviewInput | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const input = raw as Record<string, unknown>;
-  if (typeof input.url !== 'string') return null;
-  const url = input.url.trim();
-  if (url.length === 0 || url.length > 4096) return null;
   return {
-    tabId: typeof input.tabId === 'string' && input.tabId.length > 0 ? input.tabId : undefined,
-    url,
-    pageUrl: typeof input.pageUrl === 'string' ? input.pageUrl.slice(0, 4096) : undefined,
+    url: rawUrl.length > 0 ? rawUrl : undefined,
+    error: error || undefined,
+    width,
+    height,
+    anchorTop,
   };
 }

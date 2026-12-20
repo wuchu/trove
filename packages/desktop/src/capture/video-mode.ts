@@ -1,5 +1,17 @@
 import type { VideoMode } from './types';
 
+export interface VideoCaptureHostSetting {
+  mode: 'buffer-only' | 're-download';
+  fillGaps: boolean;
+}
+
+export interface ResolvedVideoCapture {
+  mode: VideoMode;
+  gapFill: boolean;
+}
+
+const OFF: ResolvedVideoCapture = { mode: 'off', gapFill: false };
+
 function normalizeHostSuffix(value: string): string {
   return value
     .trim()
@@ -15,32 +27,31 @@ export function hostMatchesSuffix(host: string, suffix: string): boolean {
 }
 
 /**
- * Pick the video mode for a page: the longest matching per-host suffix wins,
- * otherwise the configured default mode applies.
+ * Pick the video settings for a URL. A configured domain entry applies its mode
+ * and gap fill; an unconfigured host stays off.
  */
-export function resolveVideoCaptureMode(
-  pageUrl: string | undefined,
-  defaultMode: VideoMode,
-  byHost: Readonly<Record<string, VideoMode>> | undefined
-): VideoMode {
-  if (!pageUrl) return defaultMode;
+export function resolveVideoCapture(
+  url: string | undefined,
+  byHost: Readonly<Record<string, VideoCaptureHostSetting>> | undefined
+): ResolvedVideoCapture {
+  if (!url || !byHost) return OFF;
   let host: string;
   try {
-    host = new URL(pageUrl).hostname;
+    host = new URL(url).hostname;
   } catch {
-    return defaultMode;
+    return OFF;
   }
-  if (!byHost) return defaultMode;
 
   let bestSuffix = '';
-  let mode = defaultMode;
-  for (const [suffix, candidate] of Object.entries(byHost)) {
-    if (candidate !== 'buffer-only' && candidate !== 're-download') continue;
+  let resolved = OFF;
+  for (const [suffix, setting] of Object.entries(byHost)) {
+    if (!setting) continue;
+    if (setting.mode !== 'buffer-only' && setting.mode !== 're-download') continue;
     if (!hostMatchesSuffix(host, suffix)) continue;
     if (suffix.length > bestSuffix.length) {
       bestSuffix = suffix;
-      mode = candidate;
+      resolved = { mode: setting.mode, gapFill: setting.fillGaps === true };
     }
   }
-  return mode;
+  return resolved;
 }

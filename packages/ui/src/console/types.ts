@@ -12,13 +12,10 @@ export interface PromptTemplates {
 
 export type VideoCaptureMode = 'buffer-only' | 're-download';
 
-export const DEFAULT_VIDEO_CAPTURE_MODE: VideoCaptureMode = 're-download';
-
-export const DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST: Record<string, VideoCaptureMode> = {
-  'douyin.com': 'buffer-only',
-  'douyinvod.com': 'buffer-only',
-  'v.douyin.com': 'buffer-only',
-};
+export interface VideoCaptureHostConfig {
+  mode: VideoCaptureMode;
+  fillGaps: boolean;
+}
 
 /** Tag definition for user-defined and system tags. */
 export interface TagDefinition {
@@ -54,9 +51,7 @@ export interface ExtensionConfig {
   captureVideos: boolean;
   maxVideoSize: number;
   enabledVideoTypes: string[];
-  videoCaptureMode: VideoCaptureMode;
-  videoCaptureModeByHost: Record<string, VideoCaptureMode>;
-  videoAssemblyFillGaps: boolean;
+  videoCaptureByHost: Record<string, VideoCaptureHostConfig>;
   mediaStoragePath: string;
 }
 
@@ -76,9 +71,7 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionConfig = {
   captureVideos: true,
   maxVideoSize: DEFAULT_MAX_VIDEO_SIZE,
   enabledVideoTypes: [...DEFAULT_ENABLED_VIDEO_TYPES],
-  videoCaptureMode: DEFAULT_VIDEO_CAPTURE_MODE,
-  videoCaptureModeByHost: { ...DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST },
-  videoAssemblyFillGaps: true,
+  videoCaptureByHost: {},
   mediaStoragePath: '',
 };
 

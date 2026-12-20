@@ -3,14 +3,13 @@ import {
   EVENTS,
   IPC,
   isAllowedNavigationUrl,
-  isVideoMode,
   normalizeNavigationUrl,
-  sanitizeCandidatePreviewInput,
-  sanitizeCandidates,
+  normalizeToolsMenuAction,
+  normalizeToolsMenuStateInput,
+  sanitizeHoverPreviewInput,
 } from '../src/ipc/contract';
 import type {
   BrowserTabState,
-  CandidatePreviewResult,
   PermissionBubbleState,
   PermissionQueueSnapshot,
   PermissionRequestState,
@@ -20,6 +19,14 @@ describe('IPC channels', () => {
   it('exposes the diagnostics channels', () => {
     expect(IPC.diagnosticsGetReport).toBe('desktop:diagnostics-get-report');
     expect(IPC.diagnosticsOpenLogs).toBe('desktop:diagnostics-open-logs');
+  });
+
+  it('exposes the keychain autofill preference channel', () => {
+    expect(IPC.appSetKeychainAutofill).toBe('desktop:app-set-keychain-autofill');
+  });
+
+  it('exposes the capture panel width channel', () => {
+    expect(IPC.capturePanelWidth).toBe('desktop:capture-panel-width');
   });
 });
 
@@ -56,48 +63,59 @@ describe('isAllowedNavigationUrl', () => {
   });
 });
 
-describe('isVideoMode', () => {
-  it('accepts only supported modes', () => {
-    expect(isVideoMode('off')).toBe(true);
-    expect(isVideoMode('re-download')).toBe(true);
-    expect(isVideoMode('buffer-only')).toBe(true);
-    expect(isVideoMode('auto')).toBe(false);
-    expect(isVideoMode(null)).toBe(false);
-  });
-});
-
-describe('sanitizeCandidates', () => {
-  it('keeps well-formed candidates and drops junk', () => {
-    const result = sanitizeCandidates([
-      {
-        id: 'img:https://example.com/a.png',
-        kind: 'img',
-        url: 'https://example.com/a.png',
-        pageUrl: 'https://example.com/',
-        width: 100,
-        height: 200,
-      },
-      { kind: 'img', url: 42 },
-      null,
-    ]);
-
-    expect(result).toEqual([
-      {
-        id: 'img:https://example.com/a.png',
-        kind: 'img',
-        url: 'https://example.com/a.png',
-        pageUrl: 'https://example.com/',
-        width: 100,
-        height: 200,
-        label: undefined,
-        mimeType: undefined,
-      },
-    ]);
+describe('sanitizeHoverPreviewInput', () => {
+  it('accepts a sized preview for http and data sources', () => {
+    expect(
+      sanitizeHoverPreviewInput({
+        url: ' https://cdn.test/a.png ',
+        width: 420,
+        height: 315,
+        anchorTop: 12,
+      })
+    ).toMatchObject({
+      url: 'https://cdn.test/a.png',
+      width: 420,
+      height: 315,
+      anchorTop: 12,
+    });
+    expect(
+      sanitizeHoverPreviewInput({
+        url: 'data:image/png;base64,AAAA',
+        width: 160,
+        height: 120,
+        anchorTop: 0,
+      })
+    ).toMatchObject({ url: 'data:image/png;base64,AAAA' });
   });
 
-  it('rejects non-arrays and empty lists', () => {
-    expect(sanitizeCandidates(null)).toBeNull();
-    expect(sanitizeCandidates([])).toBeNull();
+  it('accepts error mode without a source', () => {
+    expect(
+      sanitizeHoverPreviewInput({ error: true, width: 160, height: 120, anchorTop: 4 })
+    ).toMatchObject({ error: true, width: 160, height: 120, anchorTop: 4 });
+  });
+
+  it('rejects non-renderable sources and invalid sizes', () => {
+    expect(
+      sanitizeHoverPreviewInput({ url: 'blob:https://a/1', width: 200, height: 200, anchorTop: 0 })
+    ).toBeNull();
+    expect(
+      sanitizeHoverPreviewInput({
+        url: 'file:///etc/passwd',
+        width: 200,
+        height: 200,
+        anchorTop: 0,
+      })
+    ).toBeNull();
+    expect(
+      sanitizeHoverPreviewInput({ width: 10, height: 200, anchorTop: 0, error: true })
+    ).toBeNull();
+    expect(
+      sanitizeHoverPreviewInput({ width: 200, height: 200, anchorTop: -1, error: true })
+    ).toBeNull();
+    expect(
+      sanitizeHoverPreviewInput({ width: '200', height: 200, anchorTop: 0, error: true })
+    ).toBeNull();
+    expect(sanitizeHoverPreviewInput(null)).toBeNull();
   });
 });
 
@@ -132,47 +150,6 @@ describe('permission IPC surface', () => {
   });
 });
 
-describe('sanitizeCandidatePreviewInput', () => {
-  it('keeps a well-formed request and trims the url', () => {
-    expect(
-      sanitizeCandidatePreviewInput({
-        tabId: 'tab-1',
-        url: '  https://cdn.test/a.png  ',
-        pageUrl: 'https://site.test/',
-      })
-    ).toEqual({ tabId: 'tab-1', url: 'https://cdn.test/a.png', pageUrl: 'https://site.test/' });
-  });
-
-  it('drops optional fields that are not strings', () => {
-    expect(sanitizeCandidatePreviewInput({ url: 'https://cdn.test/a.png' })).toEqual({
-      tabId: undefined,
-      url: 'https://cdn.test/a.png',
-      pageUrl: undefined,
-    });
-  });
-
-  it('rejects missing, empty, or oversized urls', () => {
-    expect(sanitizeCandidatePreviewInput(null)).toBeNull();
-    expect(sanitizeCandidatePreviewInput({ url: '' })).toBeNull();
-    expect(
-      sanitizeCandidatePreviewInput({ url: `https://cdn.test/${'a'.repeat(5000)}` })
-    ).toBeNull();
-    expect(sanitizeCandidatePreviewInput({ url: 42 })).toBeNull();
-  });
-});
-
-describe('capture preview surface', () => {
-  it('routes candidate previews through their own channel', () => {
-    expect(IPC.capturePreviewCandidate).toBe('desktop:capture-preview-candidate');
-  });
-
-  it('returns a success data URL or a coarse error code', () => {
-    expectTypeOf<CandidatePreviewResult>().toEqualTypeOf<
-      { ok: true; dataUrl: string } | { ok: false; error: string }
-    >();
-  });
-});
-
 describe('tab identity surface', () => {
   it('publishes favicon, audio, connection, and pending-url state', () => {
     expectTypeOf<BrowserTabState['faviconUrl']>().toEqualTypeOf<string | null>();
@@ -185,5 +162,74 @@ describe('tab identity surface', () => {
   it('routes icon lookup and per-tab muting through their own channels', () => {
     expect(IPC.tabFavicon).toBe('desktop:tab-favicon');
     expect(IPC.tabSetMuted).toBe('desktop:tab-set-muted');
+  });
+});
+
+const toolsMenuItem = {
+  key: 'find',
+  icon: 'search',
+  label: '页内查找',
+  shortcut: '⌘F',
+} as const;
+
+describe('tools menu overlay surface', () => {
+  it('exposes the state/action channels and events', () => {
+    expect(IPC.toolsMenuState).toBe('desktop:tools-menu-state');
+    expect(IPC.toolsMenuAction).toBe('desktop:tools-menu-action');
+    expect(EVENTS.toolsMenuSnapshot).toBe('desktop:tools-menu-snapshot');
+    expect(EVENTS.toolsMenuActionEvent).toBe('desktop:tools-menu-action-event');
+  });
+
+  it('accepts a well-formed open payload', () => {
+    const parsed = normalizeToolsMenuStateInput({
+      open: true,
+      snapshot: { items: [toolsMenuItem], anchor: { x: 10, y: 20, width: 32, height: 32 } },
+    });
+    expect(parsed).toEqual({
+      open: true,
+      snapshot: {
+        items: [{ ...toolsMenuItem }],
+        anchor: { x: 10, y: 20, width: 32, height: 32 },
+      },
+    });
+  });
+
+  it('accepts close payloads and rejects malformed open payloads', () => {
+    expect(normalizeToolsMenuStateInput({ open: false })).toEqual({ open: false });
+    expect(normalizeToolsMenuStateInput({ open: true })).toBeNull();
+    expect(
+      normalizeToolsMenuStateInput({ open: true, snapshot: { items: [], anchor: { x: 0, y: 0 } } })
+    ).toBeNull();
+    expect(
+      normalizeToolsMenuStateInput({
+        open: true,
+        snapshot: { items: [toolsMenuItem], anchor: { x: 0, y: NaN, width: 1, height: 1 } },
+      })
+    ).toBeNull();
+    expect(normalizeToolsMenuStateInput('nope')).toBeNull();
+  });
+
+  it('drops invalid items but keeps valid ones', () => {
+    const parsed = normalizeToolsMenuStateInput({
+      open: true,
+      snapshot: {
+        items: [toolsMenuItem, { key: 'evil', label: 'x' }, { ...toolsMenuItem, label: '' }],
+        anchor: { x: 0, y: 0, width: 10, height: 10 },
+      },
+    });
+    if (!parsed || parsed.open !== true) throw new Error('expected an open snapshot');
+    expect(parsed.snapshot.items).toHaveLength(1);
+  });
+
+  it('normalizes panel actions', () => {
+    expect(normalizeToolsMenuAction({ type: 'close' })).toEqual({ type: 'close' });
+    expect(normalizeToolsMenuAction({ type: 'select', key: 'zoom-in' })).toEqual({
+      type: 'select',
+      key: 'zoom-in',
+    });
+    expect(normalizeToolsMenuAction({ type: 'select', key: 'rotate' })).toBeNull();
+    expect(normalizeToolsMenuAction({ type: 'select', key: 'delete-tab' })).toBeNull();
+    expect(normalizeToolsMenuAction({})).toBeNull();
+    expect(normalizeToolsMenuAction(null)).toBeNull();
   });
 });

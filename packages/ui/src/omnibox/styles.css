@@ -34,10 +34,14 @@ body.omnibox-page {
   display: flex;
   align-items: center;
   gap: 9px;
+  box-sizing: border-box;
+  width: 100%;
   height: 36px;
   padding: 0 8px;
   border-radius: 6px;
-  cursor: default;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .omnibox-row:hover {

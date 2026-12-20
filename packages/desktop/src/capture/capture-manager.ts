@@ -4,11 +4,12 @@ import {
   type CaptureSessionSnapshot,
   type CaptureSink,
 } from './types';
-import type { CaptureStatus, MediaCandidate, PageScanResult, VideoMode } from './types';
+import type { CaptureEventInput, CaptureStatus, MediaCandidate } from './types';
 import type { Muxer } from './mux';
-import { saveCandidates, scanPage, type OneShotSaveResult } from './one-shot';
+import { saveCandidates, type OneShotSaveResult } from './one-shot';
 import type { CaptureTarget } from './target';
 import { CaptureRunner } from './capture-runner';
+import type { VideoCaptureHostSetting } from './video-mode';
 
 interface CaptureManagerOptions {
   sink: CaptureSink;
@@ -24,17 +25,13 @@ export class CaptureManager {
   private readonly onState?: (snapshot: CaptureSessionSnapshot) => void;
   private readonly runners = new Map<string, CaptureRunner>();
   private config: CaptureConfig;
-  private defaultVideoMode: VideoMode;
-  private videoModeByHost: Record<string, VideoMode> = {};
-  private gapFillDefault: boolean;
+  private videoCaptureByHost: Record<string, VideoCaptureHostSetting> = {};
 
   constructor(options: CaptureManagerOptions) {
     this.sink = options.sink;
     this.muxer = options.muxer;
     this.onState = options.onState;
     this.config = { ...DEFAULT_CAPTURE_CONFIG, ...options.config };
-    this.defaultVideoMode = this.config.videoMode;
-    this.gapFillDefault = this.config.gapFill;
   }
 
   isCapturing(tabId: string): boolean {
@@ -51,27 +48,10 @@ export class CaptureManager {
     return this.runners.get(tabId)?.getSnapshot() ?? null;
   }
 
-  setVideoMode(tabId: string, mode: VideoMode): void {
-    this.ensureRunner(tabId).setVideoMode(mode);
-  }
-
-  setGapFill(tabId: string, enabled: boolean): void {
-    this.ensureRunner(tabId).setGapFill(enabled);
-  }
-
-  setVideoModeDefaults(defaultMode: VideoMode, byHost: Readonly<Record<string, VideoMode>>): void {
-    this.defaultVideoMode = defaultMode;
-    this.videoModeByHost = { ...byHost };
+  setVideoCaptureByHost(byHost: Readonly<Record<string, VideoCaptureHostSetting>>): void {
+    this.videoCaptureByHost = { ...byHost };
     for (const runner of this.runners.values()) {
-      runner.updateDefaults(defaultMode, byHost, this.gapFillDefault);
-    }
-  }
-
-  setGapFillDefault(enabled: boolean): void {
-    this.gapFillDefault = enabled;
-    this.config.gapFill = enabled;
-    for (const runner of this.runners.values()) {
-      runner.updateDefaults(this.defaultVideoMode, this.videoModeByHost, enabled);
+      runner.setVideoCaptureByHost(this.videoCaptureByHost);
     }
   }
 
@@ -116,10 +96,7 @@ export class CaptureManager {
     );
   }
 
-  async scan(target: CaptureTarget): Promise<PageScanResult> {
-    return scanPage(target);
-  }
-
+  /** Save agent-selected candidates as one-shot saves outside a session. */
   async saveSelected(
     _tabId: string,
     target: CaptureTarget,
@@ -132,6 +109,30 @@ export class CaptureManager {
     });
   }
 
+  /**
+   * Save one resource resolved from the page context menu. Runs the one-shot
+   * pipeline and records the outcome in the tab feed without a session.
+   */
+  async savePointerSource(
+    tabId: string,
+    target: CaptureTarget,
+    candidate: MediaCandidate
+  ): Promise<OneShotSaveResult> {
+    const videoish =
+      candidate.kind === 'video' ||
+      candidate.kind === 'poster' ||
+      candidate.kind === 'audio' ||
+      (candidate.mimeType ?? '').startsWith('video/') ||
+      (candidate.mimeType ?? '').startsWith('audio/');
+    const result = await saveCandidates(target, [candidate], this.sink, {
+      maxBytes: videoish ? this.config.maxVideoBytes : this.config.maxImageBytes,
+      attempts: 2,
+      retryDelayMs: 150,
+    });
+    this.ensureRunner(tabId).recordActivity(pointerFeedEvent(candidate, result, videoish));
+    return result;
+  }
+
   private ensureRunner(tabId: string): CaptureRunner {
     const existing = this.runners.get(tabId);
     if (existing) return existing;
@@ -142,7 +143,7 @@ export class CaptureManager {
       config: this.config,
       onState: this.onState,
     });
-    runner.updateDefaults(this.defaultVideoMode, this.videoModeByHost, this.gapFillDefault);
+    runner.setVideoCaptureByHost(this.videoCaptureByHost);
     this.runners.set(tabId, runner);
     return runner;
   }
@@ -154,4 +155,41 @@ export class CaptureManager {
       runner.applyConfig(update);
     }
   }
+}
+
+function pointerFeedEvent(
+  candidate: MediaCandidate,
+  result: OneShotSaveResult,
+  videoish: boolean
+): CaptureEventInput {
+  const base = {
+    url: candidate.url,
+    pageUrl: candidate.pageUrl,
+    width: candidate.width,
+    height: candidate.height,
+  };
+  const item = result.items?.[0];
+  if (item) {
+    return {
+      ...base,
+      kind: item.duplicate
+        ? videoish
+          ? 'video-duplicate'
+          : 'image-duplicate'
+        : videoish
+          ? 'video-saved'
+          : 'image-saved',
+      hash: item.hash,
+      size: item.size,
+      mimeType: item.mimeType,
+    };
+  }
+  if (result.failed > 0) {
+    return { ...base, kind: videoish ? 'video-failed' : 'image-failed', error: 'save-failed' };
+  }
+  return {
+    ...base,
+    kind: videoish ? 'video-skipped' : 'image-skipped',
+    reason: 'unsupported-media',
+  };
 }

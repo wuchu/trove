@@ -6,11 +6,11 @@ import type { CaptureSessionSnapshot, TabsState } from '../src/bridge/types';
 import { makeTab } from './tab-state-fixture';
 
 type Listener<T> = (value: T) => void;
+type ActivityEntry = CaptureSessionSnapshot['activity'][number];
 
 const tabsListeners = new Set<Listener<TabsState>>();
 const captureListeners = new Set<Listener<CaptureSessionSnapshot>>();
 const snapshots = new Map<string, CaptureSessionSnapshot>();
-const pendingObservers: Array<{ callback: IntersectionObserverCallback; target: Element }> = [];
 
 function counters() {
   return {
@@ -29,10 +29,18 @@ function counters() {
   };
 }
 
-function snapshot(
-  tabId: string,
-  recentItems: CaptureSessionSnapshot['recentItems'] = []
-): CaptureSessionSnapshot {
+function entry(overrides: Partial<ActivityEntry>): ActivityEntry {
+  return {
+    id: overrides.sourceUrl ?? 'entry',
+    status: 'saved',
+    kind: 'image',
+    at: '2026-12-14T10:00:00.000Z',
+    sourceUrl: 'https://example.com/media.png',
+    ...overrides,
+  };
+}
+
+function snapshot(tabId: string, activity: ActivityEntry[] = []): CaptureSessionSnapshot {
   return {
     tabId,
     status: 'active',
@@ -45,10 +53,11 @@ function snapshot(
     targetId: `view-${tabId}`,
     targetLabel: tabId,
     videoMode: 'off',
-    gapFill: true,
+    gapFill: false,
     counters: counters(),
     events: [],
-    recentItems,
+    recentItems: [],
+    activity,
   };
 }
 
@@ -80,17 +89,18 @@ const api = {
   captureGetState: vi.fn(async (tabId?: string) => (tabId ? (snapshots.get(tabId) ?? null) : null)),
   captureStart: vi.fn(async () => ({ ok: true })),
   captureStop: vi.fn(async () => ({ ok: true })),
-  captureSetVideoMode: vi.fn(async () => ({ ok: true })),
-  captureSetGapFill: vi.fn(async () => ({ ok: true })),
-  captureScan: vi.fn(async () => ({ ok: true, result: { candidates: [], totalFound: 0 } })),
-  captureSaveCandidates: vi.fn(async () => ({ ok: true, result: {} })),
-  capturePreviewCandidate: vi.fn(
-    async (_input: { tabId: string; url: string; pageUrl?: string }) => ({
-      ok: true,
-      dataUrl: 'data:image/png;base64,AAAA',
-    })
-  ),
+  captureHoverPreview: vi.fn(async () => ({ ok: true })),
+  captureHoverPreviewHide: vi.fn(async () => ({ ok: true })),
   backendGetInfo: vi.fn(async () => ({ httpBaseUrl: 'http://localhost:18766' })),
+  onGlass: () => () => undefined,
+  getGlass: vi.fn(async () => ({
+    active: false,
+    backend: 'opaque',
+    materialStyle: 'none',
+    reason: 'test',
+    fullscreen: false,
+  })),
+  capturePanelSetWidth: vi.fn(async () => ({ ok: true })),
 };
 
 let CapturePanel: typeof import('../src/capture/CapturePanel').CapturePanel;
@@ -119,34 +129,6 @@ function text(): string {
   return host?.textContent ?? '';
 }
 
-function emitTabs(activeTabId: string) {
-  act(() => {
-    for (const listener of tabsListeners) listener(tabs(activeTabId));
-  });
-}
-
-async function scan(): Promise<void> {
-  const button = Array.from(host!.querySelectorAll('button')).find((node) =>
-    node.textContent?.includes('抓取本页')
-  );
-  await act(async () => {
-    button?.click();
-  });
-  await flush();
-}
-
-function showCandidates(): void {
-  const pending = pendingObservers.splice(0);
-  act(() => {
-    for (const { callback, target } of pending) {
-      callback(
-        [{ isIntersecting: true, target } as IntersectionObserverEntry],
-        {} as IntersectionObserver
-      );
-    }
-  });
-}
-
 beforeAll(async () => {
   (window as unknown as { desktop: unknown }).desktop = api;
   ({ CapturePanel } = await import('../src/capture/CapturePanel'));
@@ -173,35 +155,13 @@ beforeEach(() => {
     disconnect() {}
   }
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
-  class IntersectionObserverStub {
-    root = null;
-    rootMargin = '';
-    thresholds = [];
-    constructor(private readonly callback: IntersectionObserverCallback) {}
-    observe(target: Element) {
-      pendingObservers.push({ callback: this.callback, target });
-    }
-    unobserve() {}
-    disconnect() {}
-    takeRecords() {
-      return [];
-    }
-  }
-  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver =
-    IntersectionObserverStub;
 
   snapshots.clear();
   snapshots.set('tab-a', snapshot('tab-a'));
   snapshots.set('tab-b', snapshot('tab-b'));
-  pendingObservers.length = 0;
-  api.captureScan.mockReset();
-  api.captureScan.mockImplementation(async () => ({
-    ok: true,
-    result: { candidates: [], totalFound: 0 },
-  }));
-  api.capturePreviewCandidate.mockClear();
-  api.backendGetInfo.mockClear();
+  api.backendGetInfo.mockReset();
   api.backendGetInfo.mockImplementation(async () => ({ httpBaseUrl: 'http://localhost:18766' }));
+  api.capturePanelSetWidth.mockClear();
 });
 
 afterEach(() => {
@@ -216,211 +176,143 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-const ITEM_A = {
+const IMAGE_ITEM = entry({
+  sourceUrl: 'https://example.com/photo.png',
   hash: 'aaaaaaaaaaaaaaaa',
-  mimeType: 'image/png',
   size: 2048,
-  capturedAt: '2026-12-13T00:00:02.000Z',
-};
+  mimeType: 'image/png',
+  width: 800,
+  height: 600,
+});
 
-const ITEM_B = {
+const VIDEO_ITEM = entry({
+  sourceUrl: 'https://example.com/clip.mp4',
   hash: 'bbbbbbbbbbbbbbbb',
-  mimeType: 'video/mp4',
   size: 5 * 1024 * 1024,
-  capturedAt: '2026-12-13T00:00:01.000Z',
-  duplicate: true,
-};
+  mimeType: 'video/mp4',
+});
 
-describe('CapturePanel recent saves', () => {
-  it('renders thumbnails newest first and marks duplicates', async () => {
-    snapshots.set('tab-a', snapshot('tab-a', [ITEM_A, ITEM_B]));
+describe('CapturePanel feed media', () => {
+  it('uses the backend base for small thumbnails', async () => {
+    snapshots.set('tab-a', snapshot('tab-a', [IMAGE_ITEM, VIDEO_ITEM]));
     await renderPanel();
 
-    const tiles = host!.querySelectorAll<HTMLButtonElement>('.capture-recent-item');
-    expect(tiles.length).toBe(2);
-    const sources = Array.from(tiles).map((tile) => tile.querySelector('img')?.getAttribute('src'));
-    expect(sources[0]).toContain('/files/aaaaaaaaaaaaaaaa/thumbnail?size=large');
-    expect(sources[1]).toContain('/files/bbbbbbbbbbbbbbbb/thumbnail?size=large');
-    expect(tiles[1].textContent).toContain('重复');
-    expect(tiles[0].textContent).not.toContain('重复');
+    const rows = host!.querySelectorAll('.capture-feed-row');
+    expect(rows.length).toBe(2);
+    const sources = Array.from(rows).map((row) => row.querySelector('img')?.getAttribute('src'));
+    expect(sources[0]).toContain('localhost:18766/files/aaaaaaaaaaaaaaaa/thumbnail?size=small');
+    expect(sources[1]).toContain('localhost:18766/files/bbbbbbbbbbbbbbbb/thumbnail?size=small');
   });
 
   it('uses the refreshed backend base for thumbnails', async () => {
     api.backendGetInfo.mockImplementation(async () => ({ httpBaseUrl: 'http://127.0.0.1:19999' }));
-    snapshots.set('tab-a', snapshot('tab-a', [ITEM_A]));
+    snapshots.set('tab-a', snapshot('tab-a', [IMAGE_ITEM]));
     await renderPanel();
 
-    const src = host!.querySelector('.capture-recent-item img')?.getAttribute('src');
-    expect(src).toContain('http://127.0.0.1:19999/files/aaaaaaaaaaaaaaaa/thumbnail');
+    const source = host!.querySelector('.capture-feed-row img')?.getAttribute('src');
+    expect(source).toContain('127.0.0.1:19999/files/aaaaaaaaaaaaaaaa/thumbnail?size=small');
+  });
+
+  it('uses the existing file thumbnail for duplicate entries', async () => {
+    snapshots.set(
+      'tab-a',
+      snapshot('tab-a', [
+        entry({
+          status: 'skipped',
+          reason: 'duplicate',
+          duplicate: true,
+          sourceUrl: 'https://example.com/dup.png',
+          hash: 'cccccccccccccccc',
+          mimeType: 'image/png',
+        }),
+      ])
+    );
+    await renderPanel();
+    expect(host!.querySelector('.capture-status-dot.is-duplicate')).not.toBeNull();
+    const thumb = host!.querySelector('.capture-feed-row img');
+    expect(thumb?.getAttribute('src')).toContain('/files/cccccccccccccccc/thumbnail?size=small');
+  });
+
+  it('shows skipped image sources as feed thumbnails', async () => {
+    snapshots.set(
+      'tab-a',
+      snapshot('tab-a', [
+        entry({
+          status: 'skipped',
+          reason: 'too-small',
+          sourceUrl: 'https://example.com/tiny.png',
+          width: 32,
+          height: 32,
+        }),
+      ])
+    );
+    await renderPanel();
+    const thumb = host!.querySelector('.capture-feed-row img');
+    expect(thumb?.getAttribute('src')).toBe('https://example.com/tiny.png');
+    expect(host!.querySelector('.capture-status-dot.is-skipped')?.getAttribute('title')).toBe(
+      '跳过 · 尺寸太小'
+    );
   });
 
   it('shows an empty state when nothing was captured', async () => {
     await renderPanel();
-    expect(text()).toContain('抓到的内容会在这里显示预览');
+    expect(text()).toContain('抓到的内容会在这里显示');
   });
 
-  it('keeps the gallery scoped to the active tab', async () => {
-    snapshots.set('tab-a', snapshot('tab-a', [ITEM_A]));
-    snapshots.set('tab-b', snapshot('tab-b', [ITEM_B]));
+  it('renders no bottom detail pane', async () => {
+    snapshots.set('tab-a', snapshot('tab-a', [IMAGE_ITEM]));
     await renderPanel();
-    expect(host!.querySelector('.capture-recent-item img')?.getAttribute('src')).toContain(
-      'aaaaaaaaaaaaaaaa'
-    );
-
-    emitTabs('tab-b');
-    await flush();
-    expect(host!.querySelector('.capture-recent-item img')?.getAttribute('src')).toContain(
-      'bbbbbbbbbbbbbbbb'
-    );
-    expect(host!.querySelector('.capture-recent-item img')?.getAttribute('src')).not.toContain(
-      'aaaaaaaaaaaaaaaa'
-    );
+    expect(host!.querySelector('.capture-detail')).toBeNull();
+    expect(host!.querySelector('.capture-detail-pane')).toBeNull();
   });
 });
 
-describe('CapturePanel in-panel preview', () => {
-  it('opens an image preview and closes it with Escape', async () => {
-    snapshots.set('tab-a', snapshot('tab-a', [ITEM_A]));
+describe('CapturePanel header and divider', () => {
+  it('shows the active page domain with one toggle and no status text', async () => {
     await renderPanel();
 
-    await act(async () => {
-      host!.querySelector<HTMLButtonElement>('.capture-recent-item')?.click();
-    });
-    const overlay = host!.querySelector('.capture-preview-overlay');
-    expect(overlay).not.toBeNull();
-    expect(overlay!.querySelector('img')?.getAttribute('src')).toContain('/files/aaaaaaaaaaaaaaaa');
-    expect(api.tabsGetState).toHaveBeenCalled();
-    const callsBefore = api.captureGetState.mock.calls.length;
+    const header = host!.querySelector('#capture > .capture-header');
+    expect(header).not.toBeNull();
+    const headerText = header!.textContent?.replace(/\s+/g, '') ?? '';
+    expect(headerText).toContain('example.com');
+    expect(headerText).not.toContain('捕获中');
+    expect(headerText).not.toContain('已停止');
+    expect(header!.querySelectorAll('button.capture-toggle').length).toBe(1);
+  });
 
+  it('falls back to the generic title for internal tabs', async () => {
+    await renderPanel();
     act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    });
-    expect(host!.querySelector('.capture-preview-overlay')).toBeNull();
-    expect(api.captureGetState.mock.calls.length).toBe(callsBefore);
-  });
-
-  it('opens a video preview with the thumbnail as poster', async () => {
-    snapshots.set('tab-a', snapshot('tab-a', [ITEM_B]));
-    await renderPanel();
-
-    await act(async () => {
-      host!.querySelector<HTMLButtonElement>('.capture-recent-item')?.click();
-    });
-    const video = host!.querySelector('.capture-preview-overlay video');
-    expect(video?.getAttribute('src')).toContain('/files/bbbbbbbbbbbbbbbb');
-    expect(video?.getAttribute('poster')).toContain('/thumbnail?size=large');
-  });
-});
-
-describe('CapturePanel candidate thumbnails', () => {
-  const CANDIDATE_A = {
-    id: 'img-a',
-    kind: 'img',
-    url: 'https://cdn.test/a.png',
-    pageUrl: 'https://example.com/tab-a',
-  };
-  const CANDIDATE_B = {
-    id: 'img-b',
-    kind: 'img',
-    url: 'https://cdn.test/b.png',
-    pageUrl: 'https://example.com/tab-a',
-  };
-
-  it('only requests previews once a row becomes visible', async () => {
-    api.captureScan.mockImplementation(async () => ({
-      ok: true,
-      result: { candidates: [CANDIDATE_A, CANDIDATE_B], totalFound: 2 },
-    }));
-    await renderPanel();
-    await scan();
-
-    expect(api.capturePreviewCandidate).not.toHaveBeenCalled();
-    showCandidates();
-    await flush();
-
-    expect(api.capturePreviewCandidate).toHaveBeenCalledTimes(2);
-    expect(api.capturePreviewCandidate).toHaveBeenCalledWith({
-      tabId: 'tab-a',
-      url: CANDIDATE_A.url,
-      pageUrl: CANDIDATE_A.pageUrl,
-    });
-    expect(host!.querySelectorAll('.candidate-thumb img').length).toBe(2);
-  });
-
-  it('re-requests previews after a rescan', async () => {
-    api.captureScan.mockImplementation(async () => ({
-      ok: true,
-      result: { candidates: [CANDIDATE_A], totalFound: 1 },
-    }));
-    await renderPanel();
-    await scan();
-    showCandidates();
-    await flush();
-    expect(api.capturePreviewCandidate).toHaveBeenCalledTimes(1);
-
-    await scan();
-    showCandidates();
-    await flush();
-    expect(api.capturePreviewCandidate).toHaveBeenCalledTimes(2);
-  });
-
-  it('renders data URLs directly and falls back for blob sources', async () => {
-    api.captureScan.mockImplementation(async () => ({
-      ok: true,
-      result: {
-        candidates: [
-          {
-            id: 'img-data',
-            kind: 'img',
-            url: 'data:image/png;base64,BBBB',
-            pageUrl: 'https://example.com/tab-a',
-          },
-          {
-            id: 'img-blob',
-            kind: 'img',
-            url: 'blob:https://example.com/abc',
-            pageUrl: 'https://example.com/tab-a',
-          },
+      const state: TabsState = {
+        activeTabId: 'tab-a',
+        tabs: [
+          makeTab({
+            id: 'tab-a',
+            kind: 'internal',
+            url: 'trove://library/',
+            active: true,
+            capturing: false,
+          }),
         ],
-        totalFound: 2,
-      },
-    }));
-    await renderPanel();
-    await scan();
-    showCandidates();
-    await flush();
-
-    expect(api.capturePreviewCandidate).not.toHaveBeenCalled();
-    expect(host!.querySelector('.candidate-thumb img')?.getAttribute('src')).toBe(
-      'data:image/png;base64,BBBB'
-    );
-    expect(host!.querySelector('.candidate-thumb-icon')?.textContent).toBe('IMG');
-  });
-
-  it('shows a skeleton while loading then falls back on failure', async () => {
-    let resolvePreview: ((value: { ok: boolean; error: string }) => void) | null = null;
-    api.capturePreviewCandidate.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolvePreview = resolve;
-        })
-    );
-    api.captureScan.mockImplementation(async () => ({
-      ok: true,
-      result: { candidates: [CANDIDATE_A], totalFound: 1 },
-    }));
-    await renderPanel();
-    await scan();
-    showCandidates();
-    await flush();
-
-    expect(host!.querySelector('.candidate-thumb-skeleton')).not.toBeNull();
-    await act(async () => {
-      resolvePreview?.({ ok: false, error: 'network' });
+      };
+      for (const listener of tabsListeners) listener(state);
     });
     await flush();
+    const headerText = host!.querySelector('.capture-header')?.textContent ?? '';
+    expect(headerText).toContain('捕获');
+    expect(headerText).not.toContain('trove://');
+  });
 
-    expect(host!.querySelector('.candidate-thumb-skeleton')).toBeNull();
-    expect(host!.querySelector('.candidate-thumb-icon')?.textContent).toBe('IMG');
+  it('resets the panel width when the divider is double-clicked', async () => {
+    await renderPanel();
+
+    const divider = host!.querySelector('.capture-resizer');
+    expect(divider).not.toBeNull();
+    expect(divider!.getAttribute('role')).toBe('separator');
+    act(() => {
+      divider!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+
+    expect(api.capturePanelSetWidth).toHaveBeenCalledWith(320, true);
   });
 });

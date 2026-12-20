@@ -11,7 +11,13 @@ import {
   resolveMimeType,
 } from './filters';
 import type { CaptureTarget } from './target';
-import type { CaptureConfig, CaptureEventInput, CompletedTrack, TrackKind } from './types';
+import type {
+  CaptureConfig,
+  CaptureEventInput,
+  CompletedTrack,
+  TrackKind,
+  VideoMode,
+} from './types';
 
 const COMPLETION_IDLE_MS = 1500;
 const MAX_GAP_COUNT = 20;
@@ -26,6 +32,8 @@ interface PageSessionCallbacks {
     capturedAt: string;
   }) => void;
   onTrack: (track: CompletedTrack) => void;
+  /** Resolve the video mode and gap fill for one observed resource URL. */
+  resolveVideoConfig?: (url: string) => { mode: VideoMode; gapFill: boolean };
 }
 
 interface RequestRecord {
@@ -40,6 +48,8 @@ interface RequestRecord {
   total?: number;
   trackKind: TrackKind;
   startedAt: number;
+  videoMode: VideoMode;
+  gapFill: boolean;
 }
 
 interface StreamState {
@@ -59,6 +69,7 @@ interface VideoMeta {
   trackKind: TrackKind;
   pageUrl: string;
   startedAt: number;
+  gapFill: boolean;
 }
 
 function refererHeaders(pageUrl: string): Record<string, string> {
@@ -84,6 +95,7 @@ export class PageSession {
   private completionTimers = new Map<string, NodeJS.Timeout>();
   private completionInProgress = new Set<string>();
   private videoMeta = new Map<string, VideoMeta>();
+  private videoDisabledReported = new Set<string>();
   private unsubscribeMessage: (() => void) | null = null;
   private unsubscribeDetach: (() => void) | null = null;
 
@@ -117,6 +129,7 @@ export class PageSession {
     this.downloadingUrls.clear();
     this.finishedUrls.clear();
     this.videoMeta.clear();
+    this.videoDisabledReported.clear();
     this.clearTimers();
 
     await this.target.channel.attach();
@@ -158,6 +171,15 @@ export class PageSession {
     this.callbacks.onEvent(event);
   }
 
+  private resolveVideo(url: string): { mode: VideoMode; gapFill: boolean } {
+    return (
+      this.callbacks.resolveVideoConfig?.(url) ?? {
+        mode: this.config.videoMode,
+        gapFill: this.config.gapFill,
+      }
+    );
+  }
+
   private clearTimers(): void {
     for (const timer of this.completionTimers.values()) clearTimeout(timer);
     this.completionTimers.clear();
@@ -186,6 +208,7 @@ export class PageSession {
     const range = parseContentRange(headers);
     const trackKind = detectTrackKind(url, mimeType);
     const existingMeta = this.videoMeta.get(url);
+    const videoConfig = this.resolveVideo(url);
 
     const record: RequestRecord = {
       requestId: String(params.requestId),
@@ -199,6 +222,8 @@ export class PageSession {
       total: range?.total ?? (status === 200 ? contentLength : undefined),
       trackKind,
       startedAt: existingMeta?.startedAt ?? Date.now(),
+      videoMode: videoConfig.mode,
+      gapFill: videoConfig.gapFill,
     };
     this.requests.set(record.requestId, record);
 
@@ -206,15 +231,23 @@ export class PageSession {
 
     if (!isVideoMime(mimeType) && !isAudioMime(mimeType)) return;
 
+    if (videoConfig.mode === 'off') {
+      if (!this.videoDisabledReported.has(url)) {
+        this.videoDisabledReported.add(url);
+        this.emit({ kind: 'video-skipped', url, reason: 'video-disabled', mimeType, trackKind });
+      }
+      return;
+    }
+
     const seenForEvaluation =
-      this.config.videoMode === 're-download' ? this.seenVideoUrls : new Set<string>();
+      videoConfig.mode === 're-download' ? this.seenVideoUrls : new Set<string>();
     const evaluation = evaluateVideoResponse({
       url,
       mimeType,
       status,
       headers,
       contentLength,
-      config: this.config,
+      config: { ...this.config, videoMode: videoConfig.mode, gapFill: videoConfig.gapFill },
       seenUrls: seenForEvaluation,
     });
 
@@ -230,7 +263,7 @@ export class PageSession {
       return;
     }
 
-    if (this.config.videoMode === 're-download') {
+    if (videoConfig.mode === 're-download') {
       if (this.downloadingUrls.has(url)) return;
       this.downloadingUrls.add(url);
       this.videoMeta.set(url, {
@@ -238,6 +271,7 @@ export class PageSession {
         trackKind,
         pageUrl: record.pageUrl,
         startedAt: record.startedAt,
+        gapFill: videoConfig.gapFill,
       });
       this.emit({
         kind: 'video-candidate',
@@ -250,7 +284,7 @@ export class PageSession {
       return;
     }
 
-    if (this.config.videoMode === 'buffer-only') {
+    if (videoConfig.mode === 'buffer-only') {
       if (!this.seenVideoUrls.has(url)) {
         this.seenVideoUrls.add(url);
         this.videoMeta.set(url, {
@@ -258,6 +292,7 @@ export class PageSession {
           trackKind,
           pageUrl: record.pageUrl,
           startedAt: record.startedAt,
+          gapFill: videoConfig.gapFill,
         });
         this.emit({
           kind: 'video-candidate',
@@ -421,7 +456,7 @@ export class PageSession {
       if (isSupportedImageMime(record.mimeType)) {
         await this.captureImage(record);
       } else if (isVideoMime(record.mimeType) || isAudioMime(record.mimeType)) {
-        if (this.config.videoMode === 'buffer-only') {
+        if (record.videoMode === 'buffer-only') {
           await this.finishStream(record);
         }
       }
@@ -547,7 +582,7 @@ export class PageSession {
       }
 
       const snapshot = ledger.snapshot();
-      if (!this.config.gapFill) {
+      if (!(this.videoMeta.get(url)?.gapFill ?? this.config.gapFill)) {
         this.emit({
           kind: 'video-skipped',
           url,

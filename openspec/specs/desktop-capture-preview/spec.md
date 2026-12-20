@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the visual preview behavior of the desktop Capture panel: thumbnails for recently saved media, in-panel large previews, previews for scanned page candidates, and the resource and side-effect bounds of preview retrieval.
+Defines the behavior of the desktop Capture panel surface: the single start/stop toggle, the tab-scoped activity gallery of capture outcomes, the in-panel detail area for a selected entry, and how one-shot saves appear alongside session captures.
 
 ## Requirements
 

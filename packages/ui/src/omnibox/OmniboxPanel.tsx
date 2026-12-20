@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AppstoreOutlined,
   ClockCircleOutlined,
@@ -55,6 +55,17 @@ export function OmniboxPanel() {
   const [suggestions, setSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selected, setSelected] = useState(-1);
   const [query, setQuery] = useState('');
+  const lastAccepted = useRef<{ id: string; at: number } | null>(null);
+
+  // A pressed row can lose its mousedown to the host view on macOS, so the row
+  // also accepts on mouseup/click. Dedupe keeps one gesture to one acceptance.
+  function activate(suggestion: OmniboxSuggestion): void {
+    const now = Date.now();
+    const previous = lastAccepted.current;
+    if (previous && previous.id === suggestion.id && now - previous.at < 700) return;
+    lastAccepted.current = { id: suggestion.id, at: now };
+    void api.omniboxAccept({ id: suggestion.id }).catch(() => undefined);
+  }
 
   useEffect(() => {
     let active = true;
@@ -102,9 +113,15 @@ export function OmniboxPanel() {
           aria-selected={index === selected}
           className={`omnibox-row${index === selected ? ' selected' : ''}`}
           onMouseDown={(event) => {
+            if (event.button !== 0) return;
             event.preventDefault();
-            void api.omniboxAccept({ id: suggestion.id }).catch(() => undefined);
+            activate(suggestion);
           }}
+          onMouseUp={(event) => {
+            if (event.button !== 0) return;
+            activate(suggestion);
+          }}
+          onClick={() => activate(suggestion)}
         >
           <span className="omnibox-icon">{iconFor(suggestion.kind)}</span>
           <span className="omnibox-text">

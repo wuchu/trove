@@ -1,34 +1,55 @@
 import { describe, expect, it } from 'vitest';
-import { hostMatchesSuffix, resolveVideoCaptureMode } from '../src/capture/video-mode';
+import { hostMatchesSuffix, resolveVideoCapture } from '../src/capture/video-mode';
 
-describe('resolveVideoCaptureMode', () => {
-  it('falls back to the default mode when nothing matches', () => {
-    expect(resolveVideoCaptureMode('https://example.com/watch', 'off', undefined)).toBe('off');
+describe('resolveVideoCapture', () => {
+  it('stays off when nothing matches', () => {
+    expect(resolveVideoCapture('https://example.com/watch', undefined)).toEqual({
+      mode: 'off',
+      gapFill: false,
+    });
     expect(
-      resolveVideoCaptureMode('not a url', 're-download', { 'example.com': 'buffer-only' })
-    ).toBe('re-download');
+      resolveVideoCapture('not a url', { 'example.com': { mode: 'buffer-only', fillGaps: true } })
+    ).toEqual({ mode: 'off', gapFill: false });
+    expect(
+      resolveVideoCapture('https://example.com/watch', {
+        'other.test': { mode: 'buffer-only', fillGaps: true },
+      })
+    ).toEqual({ mode: 'off', gapFill: false });
   });
 
-  it('matches suffix hosts and prefers the most specific override', () => {
+  it('matches suffix hosts and prefers the most specific entry', () => {
     const byHost = {
-      'example.com': 'buffer-only' as const,
-      'v.example.com': 're-download' as const,
-      'other.test': 'buffer-only' as const,
+      'example.com': { mode: 'buffer-only' as const, fillGaps: true },
+      'v.example.com': { mode: 're-download' as const, fillGaps: false },
     };
-    expect(resolveVideoCaptureMode('https://example.com/a', 'off', byHost)).toBe('buffer-only');
-    expect(resolveVideoCaptureMode('https://cdn.example.com/a', 'off', byHost)).toBe('buffer-only');
-    expect(resolveVideoCaptureMode('https://v.example.com/a', 'off', byHost)).toBe('re-download');
-    expect(resolveVideoCaptureMode('https://sub.v.example.com/a', 'off', byHost)).toBe(
-      're-download'
-    );
-    expect(resolveVideoCaptureMode('https://example.com.evil.test/a', 'off', byHost)).toBe('off');
+    expect(resolveVideoCapture('https://example.com/a', byHost)).toEqual({
+      mode: 'buffer-only',
+      gapFill: true,
+    });
+    expect(resolveVideoCapture('https://cdn.example.com/a', byHost)).toEqual({
+      mode: 'buffer-only',
+      gapFill: true,
+    });
+    expect(resolveVideoCapture('https://v.example.com/a', byHost)).toEqual({
+      mode: 're-download',
+      gapFill: false,
+    });
+    expect(resolveVideoCapture('https://sub.v.example.com/a', byHost)).toEqual({
+      mode: 're-download',
+      gapFill: false,
+    });
+    expect(resolveVideoCapture('https://example.com.evil.test/a', byHost)).toEqual({
+      mode: 'off',
+      gapFill: false,
+    });
   });
 
-  it('ignores invalid override values', () => {
-    const byHost = { 'example.com': 'off' as never };
-    expect(resolveVideoCaptureMode('https://example.com/a', 'buffer-only', byHost)).toBe(
-      'buffer-only'
-    );
+  it('ignores invalid entries', () => {
+    const byHost = { 'example.com': { mode: 'off' as never, fillGaps: true } };
+    expect(resolveVideoCapture('https://example.com/a', byHost)).toEqual({
+      mode: 'off',
+      gapFill: false,
+    });
   });
 
   it('normalizes wildcard suffixes', () => {

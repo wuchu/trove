@@ -26,6 +26,9 @@ import {
   type SkillRemoveResponse,
   type SkillsEventPayload,
   type ToolsEventPayload,
+  type ToolsMenuAction,
+  type ToolsMenuSnapshot,
+  type ToolsMenuStateInput,
   type ChatPermissionMode,
   type ChatApprovalDecision,
   type CopilotAction,
@@ -52,10 +55,8 @@ import {
   type SitePermissionDecision,
   type ThemeStateInput,
   type ZoomState,
-  type CandidatePreviewInput,
-  type CandidatePreviewResult,
   type CaptureStateSnapshot,
-  type MediaCandidate,
+  type CaptureHoverPreviewInput,
   type NavigationState,
   type OmniboxAcceptInput,
   type OmniboxPreferenceResult,
@@ -87,17 +88,11 @@ export const api = {
   openDevTools: () => ipcRenderer.invoke(IPC.openDevTools),
   captureStart: (tabId?: string) => ipcRenderer.invoke(IPC.captureStart, tabId),
   captureStop: (tabId?: string) => ipcRenderer.invoke(IPC.captureStop, tabId),
-  captureSetVideoMode: (mode: string, tabId?: string) =>
-    ipcRenderer.invoke(IPC.captureSetVideoMode, mode, tabId),
-  captureSetGapFill: (enabled: boolean, tabId?: string) =>
-    ipcRenderer.invoke(IPC.captureSetGapFill, enabled, tabId),
   captureGetState: (tabId?: string) =>
     ipcRenderer.invoke(IPC.captureGetState, tabId) as Promise<CaptureStateSnapshot | null>,
-  captureScan: (tabId?: string) => ipcRenderer.invoke(IPC.captureScan, tabId),
-  captureSaveCandidates: (candidates: MediaCandidate[], tabId?: string) =>
-    ipcRenderer.invoke(IPC.captureSaveCandidates, candidates, tabId),
-  capturePreviewCandidate: (input: CandidatePreviewInput) =>
-    ipcRenderer.invoke(IPC.capturePreviewCandidate, input) as Promise<CandidatePreviewResult>,
+  captureHoverPreview: (input: CaptureHoverPreviewInput) =>
+    ipcRenderer.invoke(IPC.captureHoverPreview, input),
+  captureHoverPreviewHide: () => ipcRenderer.invoke(IPC.captureHoverPreviewHide),
   backendGetState: () => ipcRenderer.invoke(IPC.backendGetState) as Promise<BackendState | null>,
   backendGetInfo: () => ipcRenderer.invoke(IPC.backendGetInfo) as Promise<BackendInfo | null>,
   backendRequest: (method: string, params?: Record<string, unknown>) =>
@@ -216,6 +211,12 @@ export const api = {
       preferences?: AppPreferences;
       error?: string;
     }>,
+  appSetKeychainAutofill: (enabled: boolean) =>
+    ipcRenderer.invoke(IPC.appSetKeychainAutofill, { enabled }) as Promise<{
+      ok: boolean;
+      preferences?: AppPreferences;
+      error?: string;
+    }>,
   appGetHostLocale: () => ipcRenderer.invoke(IPC.appGetHostLocale) as Promise<string | null>,
   appSetPanelState: (panel: 'chat' | 'capture', open: boolean) =>
     ipcRenderer.invoke(IPC.appSetPanelState, { panel, open }) as Promise<{
@@ -230,17 +231,31 @@ export const api = {
       error?: string;
       panels?: PanelState;
     }>,
+  capturePanelSetWidth: (width: number, commit: boolean) =>
+    ipcRenderer.invoke(IPC.capturePanelWidth, { width, commit }) as Promise<{
+      ok: boolean;
+      error?: string;
+      width?: number;
+    }>,
   setChromePopover: (open: boolean) =>
     ipcRenderer.invoke(IPC.chromePopover, open) as Promise<IpcResult>,
+  toolsMenuState: (input: ToolsMenuStateInput) =>
+    ipcRenderer.invoke(IPC.toolsMenuState, input) as Promise<IpcResult>,
+  toolsMenuAction: (action: ToolsMenuAction) =>
+    ipcRenderer.invoke(IPC.toolsMenuAction, action) as Promise<IpcResult>,
   omniboxQuery: (input: OmniboxQueryInput) =>
     ipcRenderer.invoke(IPC.omniboxQuery, input) as Promise<OmniboxQueryResult>,
   omniboxSnapshot: () => ipcRenderer.invoke(IPC.omniboxSnapshot) as Promise<OmniboxSnapshotResult>,
+  omniboxSession: (active: boolean) =>
+    ipcRenderer.invoke(IPC.omniboxSession, { active }) as Promise<{ ok: boolean; error?: string }>,
   omniboxAccept: (input: OmniboxAcceptInput) =>
     ipcRenderer.invoke(IPC.omniboxAccept, input) as Promise<{ ok: boolean; error?: string }>,
   omniboxHighlight: (index: number) =>
     ipcRenderer.invoke(IPC.omniboxHighlight, { index }) as Promise<{ ok: boolean; error?: string }>,
   omniboxClose: () =>
     ipcRenderer.invoke(IPC.omniboxClose) as Promise<{ ok: boolean; error?: string }>,
+  omniboxContextMenu: (point: { x: number; y: number }) =>
+    ipcRenderer.invoke(IPC.omniboxContextMenu, point) as Promise<{ ok: boolean; error?: string }>,
   omniboxRemoveHistory: (url: string) =>
     ipcRenderer.invoke(IPC.omniboxRemoveHistory, { url }) as Promise<OmniboxQueryResult>,
   omniboxClearHistory: () =>
@@ -407,6 +422,16 @@ export const api = {
     ipcRenderer.on(EVENTS.glass, listener);
     return () => ipcRenderer.removeListener(EVENTS.glass, listener);
   },
+  onToolsMenuSnapshot: (callback: (snapshot: ToolsMenuSnapshot) => void) => {
+    const listener = (_event: unknown, snapshot: ToolsMenuSnapshot) => callback(snapshot);
+    ipcRenderer.on(EVENTS.toolsMenuSnapshot, listener);
+    return () => ipcRenderer.removeListener(EVENTS.toolsMenuSnapshot, listener);
+  },
+  onToolsMenuAction: (callback: (action: ToolsMenuAction) => void) => {
+    const listener = (_event: unknown, action: ToolsMenuAction) => callback(action);
+    ipcRenderer.on(EVENTS.toolsMenuActionEvent, listener);
+    return () => ipcRenderer.removeListener(EVENTS.toolsMenuActionEvent, listener);
+  },
   onOmniboxResults: (callback: (results: OmniboxResults) => void) => {
     const listener = (_event: unknown, results: OmniboxResults) => callback(results);
     ipcRenderer.on(EVENTS.omniboxResults, listener);
@@ -421,6 +446,11 @@ export const api = {
     const listener = () => callback();
     ipcRenderer.on(EVENTS.omniboxClosed, listener);
     return () => ipcRenderer.removeListener(EVENTS.omniboxClosed, listener);
+  },
+  onOmniboxPasteAndGo: (callback: (text: string) => void) => {
+    const listener = (_event: unknown, text: string) => callback(text);
+    ipcRenderer.on(EVENTS.omniboxPasteAndGo, listener);
+    return () => ipcRenderer.removeListener(EVENTS.omniboxPasteAndGo, listener);
   },
   onAutomations: (callback: (payload: AutomationEventPayload) => void) => {
     const listener = (_event: unknown, payload: AutomationEventPayload) => callback(payload);

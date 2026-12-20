@@ -135,6 +135,7 @@ function CopilotSurface() {
   const [loadError, setLoadError] = React.useState('');
   const [localError, setLocalError] = React.useState('');
   const [dock, setDock] = React.useState<'off' | 'floating' | 'docked'>('floating');
+  const [captureOpen, setCaptureOpen] = React.useState(false);
   const [glass, setGlass] = React.useState<GlassState | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [draft, setDraft] = React.useState('');
@@ -155,7 +156,10 @@ function CopilotSurface() {
       if (active) setState(next);
     });
     const offPanels = api.onPanels((next) => {
-      if (active) setDock(next.chatDock);
+      if (active) {
+        setDock(next.chatDock);
+        setCaptureOpen(next.captureOpen);
+      }
     });
     const offDelta = api.onCopilotDelta((delta) => {
       if (!active) return;
@@ -205,7 +209,10 @@ function CopilotSurface() {
     void api
       .appGetPanelState()
       .then((result) => {
-        if (active && result?.ok && result.panels) setDock(result.panels.chatDock);
+        if (active && result?.ok && result.panels) {
+          setDock(result.panels.chatDock);
+          setCaptureOpen(result.panels.captureOpen);
+        }
       })
       .catch(() => undefined);
     void api
@@ -372,6 +379,7 @@ function CopilotSurface() {
     <div
       className="chat-root"
       data-dock={dock}
+      data-capture-neighbor={dock === 'docked' && captureOpen ? 'true' : 'false'}
       data-glass={glass?.active ? 'true' : 'false'}
       data-testid="chat-root"
     >

@@ -96,6 +96,9 @@ describe('SettingsTabs', () => {
 
     act(() => tab(view, 'capture').click());
     expect(view.querySelector('[data-testid="capture-card"]')?.textContent).toBe('capture');
+
+    act(() => tab(view, 'storage').click());
+    expect(view.querySelector('[data-testid="storage-card"]')?.textContent).toBe('storage');
   });
 
   it('preserves drafts when switching between tabs', () => {

@@ -6,6 +6,7 @@ import type { CaptureSessionSnapshot, TabsState } from '../src/bridge/types';
 import { makeTab } from './tab-state-fixture';
 
 type Listener<T> = (value: T) => void;
+type ActivityEntry = CaptureSessionSnapshot['activity'][number];
 
 const tabsListeners = new Set<Listener<TabsState>>();
 const captureListeners = new Set<Listener<CaptureSessionSnapshot>>();
@@ -28,11 +29,26 @@ function counters(saved: number) {
   };
 }
 
-function snapshot(tabId: string, saved: number): CaptureSessionSnapshot {
+function entry(overrides: Partial<ActivityEntry>): ActivityEntry {
+  return {
+    id: overrides.sourceUrl ?? 'entry',
+    status: 'saved',
+    kind: 'image',
+    at: '2026-12-14T10:00:00.000Z',
+    sourceUrl: 'https://example.com/media.png',
+    ...overrides,
+  };
+}
+
+function snapshot(
+  tabId: string,
+  activity: ActivityEntry[] = [],
+  status: 'idle' | 'active' = 'idle'
+): CaptureSessionSnapshot {
   return {
     tabId,
-    status: 'active',
-    startedAt: '2026-12-06T00:00:00.000Z',
+    status,
+    startedAt: status === 'active' ? '2026-12-14T00:00:00.000Z' : null,
     stoppedAt: null,
     errorReason: null,
     pageUrl: `https://example.com/${tabId}`,
@@ -41,10 +57,11 @@ function snapshot(tabId: string, saved: number): CaptureSessionSnapshot {
     targetId: `view-${tabId}`,
     targetLabel: tabId,
     videoMode: 'off',
-    gapFill: true,
-    counters: counters(saved),
+    gapFill: false,
+    counters: counters(activity.filter((item) => item.status === 'saved').length),
     events: [],
     recentItems: [],
+    activity,
   };
 }
 
@@ -76,28 +93,26 @@ const api = {
   captureGetState: vi.fn(async (tabId?: string) => (tabId ? (snapshots.get(tabId) ?? null) : null)),
   captureStart: vi.fn(async () => ({ ok: true })),
   captureStop: vi.fn(async () => ({ ok: true })),
-  captureSetVideoMode: vi.fn(async () => ({ ok: true })),
-  captureSetGapFill: vi.fn(async () => ({ ok: true })),
-  captureScan: vi.fn(async () => ({
-    ok: true,
-    result: {
-      candidates: [
-        {
-          id: 'img-b',
-          kind: 'img',
-          url: 'https://example.com/tab-b/candidate.png',
-          pageUrl: 'https://example.com/tab-b',
-        },
-      ],
-      totalFound: 1,
-    },
-  })),
-  captureSaveCandidates: vi.fn(async () => ({ ok: true, result: {} })),
-  capturePreviewCandidate: vi.fn(async () => ({
-    ok: true,
-    dataUrl: 'data:image/png;base64,AAAA',
-  })),
+  captureHoverPreview: vi.fn(
+    async (_input: {
+      url?: string;
+      error?: boolean;
+      width: number;
+      height: number;
+      anchorTop: number;
+    }) => ({ ok: true })
+  ),
+  captureHoverPreviewHide: vi.fn(async () => ({ ok: true })),
   backendGetInfo: vi.fn(async () => ({ httpBaseUrl: 'http://localhost:18766' })),
+  onGlass: () => () => undefined,
+  getGlass: vi.fn(async () => ({
+    active: false,
+    backend: 'opaque',
+    materialStyle: 'none',
+    reason: 'test',
+    fullscreen: false,
+  })),
+  capturePanelSetWidth: vi.fn(async () => ({ ok: true })),
 };
 
 let CapturePanel: typeof import('../src/capture/CapturePanel').CapturePanel;
@@ -138,6 +153,24 @@ function emitCapture(value: CaptureSessionSnapshot) {
   });
 }
 
+function rowAt(index = 0): HTMLElement {
+  const row = host!.querySelectorAll<HTMLElement>('.capture-feed-row')[index];
+  if (!row) throw new Error(`missing row ${index}`);
+  return row;
+}
+
+function hover(row: HTMLElement) {
+  act(() => {
+    row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+  });
+}
+
+function leave(row: HTMLElement) {
+  act(() => {
+    row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+  });
+}
+
 beforeAll(async () => {
   (window as unknown as { desktop: unknown }).desktop = api;
   ({ CapturePanel } = await import('../src/capture/CapturePanel'));
@@ -164,30 +197,36 @@ beforeEach(() => {
     disconnect() {}
   }
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
-  class IntersectionObserverStub {
-    root = null;
-    rootMargin = '';
-    thresholds = [];
-    constructor(private readonly callback: IntersectionObserverCallback) {}
-    observe(target: Element) {
-      this.callback(
-        [{ isIntersecting: true, target } as IntersectionObserverEntry],
-        this as unknown as IntersectionObserver
-      );
-    }
-    unobserve() {}
-    disconnect() {}
-    takeRecords() {
-      return [];
-    }
-  }
-  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver =
-    IntersectionObserverStub;
   snapshots.clear();
-  snapshots.set('tab-a', snapshot('tab-a', 1));
-  snapshots.set('tab-b', snapshot('tab-b', 9));
-  api.captureScan.mockClear();
+  snapshots.set(
+    'tab-a',
+    snapshot('tab-a', [
+      entry({
+        sourceUrl: 'https://example.com/tab-a/photo.png',
+        hash: 'hash-a',
+        size: 1024,
+        mimeType: 'image/png',
+        width: 800,
+        height: 600,
+      }),
+    ])
+  );
+  snapshots.set(
+    'tab-b',
+    snapshot('tab-b', [
+      entry({
+        sourceUrl: 'https://example.com/tab-b/photo.png',
+        hash: 'hash-b',
+        size: 2048,
+        mimeType: 'image/png',
+      }),
+    ])
+  );
   api.captureGetState.mockClear();
+  api.captureStart.mockClear();
+  api.captureStop.mockClear();
+  api.captureHoverPreview.mockClear();
+  api.captureHoverPreviewHide.mockClear();
 });
 
 afterEach(() => {
@@ -202,15 +241,15 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('CapturePanel per-tab viewport', () => {
-  it('renders only the active tab counters and ignores background updates', async () => {
+describe('CapturePanel activity feed', () => {
+  it('renders only the active tab feed and ignores background updates', async () => {
     await renderPanel();
-    expect(text()).toContain('保存 1');
-    expect(text()).not.toContain('保存 9');
+    expect(text()).toContain('tab-a/photo.png');
+    expect(text()).not.toContain('tab-b/photo.png');
 
-    emitCapture(snapshot('tab-b', 10));
-    expect(text()).toContain('保存 1');
-    expect(text()).not.toContain('保存 10');
+    emitCapture(snapshot('tab-b', [entry({ sourceUrl: 'https://example.com/tab-b/new.png' })]));
+    expect(text()).toContain('tab-a/photo.png');
+    expect(text()).not.toContain('tab-b/new.png');
   });
 
   it('re-targets when the active tab changes', async () => {
@@ -218,26 +257,175 @@ describe('CapturePanel per-tab viewport', () => {
     emitTabs('tab-b');
     await flush();
     expect(api.captureGetState).toHaveBeenCalledWith('tab-b');
-    expect(text()).toContain('保存 9');
-    expect(text()).not.toContain('保存 1');
+    expect(text()).toContain('tab-b/photo.png');
+    expect(text()).not.toContain('tab-a/photo.png');
   });
 
-  it('keeps scan candidates scoped to their tab', async () => {
-    await renderPanel();
-    emitTabs('tab-b');
-    await flush();
-
-    const scan = Array.from(host!.querySelectorAll('button')).find((button) =>
-      button.textContent?.includes('抓取本页')
+  it('shows success, duplicate, skipped, and failed status dots', async () => {
+    snapshots.set(
+      'tab-a',
+      snapshot('tab-a', [
+        entry({ sourceUrl: 'https://example.com/a.png' }),
+        entry({
+          sourceUrl: 'https://example.com/b.png',
+          status: 'skipped',
+          reason: 'duplicate',
+          duplicate: true,
+          hash: 'hash-b',
+        }),
+        entry({
+          sourceUrl: 'https://example.com/c.png',
+          status: 'skipped',
+          reason: 'too-small',
+        }),
+        entry({ sourceUrl: 'https://example.com/d.png', status: 'failed' }),
+      ])
     );
-    await act(async () => {
-      scan?.click();
-    });
-    await flush();
-    expect(text()).toContain('candidate.png');
+    await renderPanel();
+    const tones = Array.from(host!.querySelectorAll('.capture-status-dot')).map(
+      (dot) => dot.className
+    );
+    expect(tones.filter((tone) => tone.includes('is-saved'))).toHaveLength(1);
+    expect(tones.filter((tone) => tone.includes('is-duplicate'))).toHaveLength(1);
+    expect(tones.filter((tone) => tone.includes('is-skipped'))).toHaveLength(1);
+    expect(tones.filter((tone) => tone.includes('is-failed'))).toHaveLength(1);
+    expect(host!.querySelector('.capture-status-dot.is-duplicate')?.getAttribute('title')).toBe(
+      '重复'
+    );
+    expect(host!.querySelector('.capture-status-dot.is-skipped')?.getAttribute('title')).toBe(
+      '跳过 · 尺寸太小'
+    );
+  });
+});
 
-    emitTabs('tab-a');
+describe('CapturePanel metadata expansion', () => {
+  it('keeps at most one row expanded and toggles the same row closed', async () => {
+    snapshots.set(
+      'tab-a',
+      snapshot('tab-a', [
+        entry({
+          sourceUrl: 'https://example.com/first.png',
+          hash: 'hash-first',
+          size: 1024,
+          mimeType: 'image/png',
+        }),
+        entry({
+          sourceUrl: 'https://example.com/second.png',
+          hash: 'hash-second',
+          size: 2048,
+          mimeType: 'image/png',
+        }),
+      ])
+    );
+    await renderPanel();
+
+    const toggles = () =>
+      Array.from(host!.querySelectorAll<HTMLButtonElement>('.capture-feed-expand'));
+    expect(toggles()).toHaveLength(2);
+
+    act(() => toggles()[0].click());
+    expect(host!.querySelectorAll('.capture-feed-details')).toHaveLength(1);
+    expect(text()).toContain('first.png');
+    expect(text()).toContain('类型');
+    expect(toggles()[0].getAttribute('aria-expanded')).toBe('true');
+
+    act(() => toggles()[1].click());
+    expect(host!.querySelectorAll('.capture-feed-details')).toHaveLength(1);
+    expect(toggles()[0].getAttribute('aria-expanded')).toBe('false');
+    expect(toggles()[1].getAttribute('aria-expanded')).toBe('true');
+
+    act(() => toggles()[1].click());
+    expect(host!.querySelectorAll('.capture-feed-details')).toHaveLength(0);
+  });
+});
+
+describe('CapturePanel hover preview', () => {
+  it('requests an image preview sized to the natural dimensions', async () => {
+    await renderPanel();
+    const row = rowAt(0);
+    hover(row);
     await flush();
-    expect(text()).not.toContain('candidate.png');
+
+    expect(api.captureHoverPreview).toHaveBeenCalledTimes(1);
+    const input = api.captureHoverPreview.mock.calls[0][0];
+    expect(input).toMatchObject({ width: 420, height: 315, anchorTop: 0 });
+    expect(input.url).toContain('/files/hash-a');
+    expect(input.error).toBeUndefined();
+  });
+
+  it('hides the preview when the pointer leaves the row', async () => {
+    await renderPanel();
+    const row = rowAt(0);
+    hover(row);
+    await flush();
+    leave(row);
+    expect(api.captureHoverPreviewHide).toHaveBeenCalled();
+  });
+
+  it('hides the preview when the feed scrolls', async () => {
+    await renderPanel();
+    hover(rowAt(0));
+    await flush();
+    act(() => {
+      host!.querySelector('.capture-feed')!.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(api.captureHoverPreviewHide).toHaveBeenCalled();
+  });
+
+  it('shows an error preview for entries without an image', async () => {
+    snapshots.set(
+      'tab-a',
+      snapshot('tab-a', [entry({ sourceUrl: 'https://example.com/broken.png', status: 'failed' })])
+    );
+    await renderPanel();
+    hover(rowAt(0));
+    await flush();
+
+    expect(api.captureHoverPreview).toHaveBeenCalledWith({
+      error: true,
+      width: 160,
+      height: 120,
+      anchorTop: 0,
+    });
+  });
+
+  it('does not preview processing entries', async () => {
+    snapshots.set(
+      'tab-a',
+      snapshot('tab-a', [entry({ sourceUrl: 'https://example.com/v.mp4', status: 'processing' })])
+    );
+    await renderPanel();
+    hover(rowAt(0));
+    await flush();
+
+    expect(api.captureHoverPreview).not.toHaveBeenCalled();
+    expect(api.captureHoverPreviewHide).toHaveBeenCalled();
+  });
+});
+
+describe('CapturePanel toggle', () => {
+  it('starts capture from the idle toggle', async () => {
+    await renderPanel();
+    const toggle = host!.querySelector('.capture-toggle') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-label')).toBe('开始捕获');
+    expect(toggle.getAttribute('data-active')).toBe('false');
+    expect(toggle.querySelector('.capture-toggle-play')).not.toBeNull();
+    expect(toggle.querySelector('.capture-toggle-stop')).not.toBeNull();
+    await act(async () => {
+      toggle.click();
+    });
+    expect(api.captureStart).toHaveBeenCalledWith('tab-a');
+  });
+
+  it('stops capture from the active toggle', async () => {
+    snapshots.set('tab-a', snapshot('tab-a', [], 'active'));
+    await renderPanel();
+    const toggle = host!.querySelector('.capture-toggle') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-label')).toBe('停止捕获');
+    expect(toggle.getAttribute('data-active')).toBe('true');
+    await act(async () => {
+      toggle.click();
+    });
+    expect(api.captureStop).toHaveBeenCalledWith('tab-a');
   });
 });

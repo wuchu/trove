@@ -1,5 +1,7 @@
 import { redactEvent } from '../diagnostics/redact';
+import { applyCaptureEvent } from './activity-feed';
 import type {
+  CaptureActivityEntry,
   CaptureCounters,
   CaptureEvent,
   CaptureEventInput,
@@ -42,10 +44,11 @@ export class CaptureSessionStore {
   private targetId: string | null = null;
   private targetLabel: string | null = null;
   private videoMode: VideoMode = 'off';
-  private gapFill = true;
+  private gapFill = false;
   private counters = emptyCounters();
   private events: CaptureEvent[] = [];
   private recentItems: CaptureMediaItem[] = [];
+  private activity: CaptureActivityEntry[] = [];
   private savedHashes = new Set<string>();
   private readonly onChange?: (snapshot: CaptureSessionSnapshot) => void;
 
@@ -109,9 +112,17 @@ export class CaptureSessionStore {
   record(input: CaptureEventInput): CaptureEvent {
     const event = redactEvent<CaptureEvent>({ at: new Date().toISOString(), ...input });
     this.apply(event);
+    this.activity = applyCaptureEvent(this.activity, event);
     this.events = [event, ...this.events].slice(0, MAX_EVENTS);
     this.emit();
     return event;
+  }
+
+  /** Record a one-shot outcome in the tab feed without touching session state. */
+  recordActivity(input: CaptureEventInput): void {
+    const event = redactEvent<CaptureEvent>({ at: new Date().toISOString(), ...input });
+    this.activity = applyCaptureEvent(this.activity, event);
+    this.emit();
   }
 
   snapshot(): CaptureSessionSnapshot {
@@ -131,6 +142,7 @@ export class CaptureSessionStore {
       counters: { ...this.counters },
       events: [...this.events],
       recentItems: [...this.recentItems],
+      activity: [...this.activity],
     };
   }
 

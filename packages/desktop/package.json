@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "0.1.10",
+  "version": "0.1.16",
   "private": true,
   "description": "Trove desktop host: trusted UI shell, CDP capture host, and AI agent runtime",
   "main": "dist/main.js",
@@ -19,7 +19,7 @@
     "start": "pnpm build && electron .",
     "start:built": "electron .",
     "prepare:package": "node scripts/prepare-package.mjs",
-    "dist:mac": "pnpm -w build && node scripts/prepare-package.mjs && electron-builder --mac --arm64",
+    "dist:mac": "pnpm -w build && node scripts/prepare-package.mjs && electron-builder --mac --arm64 && node scripts/verify-package.mjs",
     "dist:mac:dir": "pnpm -w build && node scripts/prepare-package.mjs && electron-builder --mac --arm64 --dir",
     "dist:mac:notarize": "pnpm -w build && node scripts/prepare-package.mjs && electron-builder --mac --arm64 --config.mac.notarize=true",
     "start:debug": "pnpm build && electron . --remote-debugging-port=9444",
@@ -51,6 +51,8 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@img/sharp-darwin-arm64": "0.33.5",
+    "@img/sharp-libvips-darwin-arm64": "1.0.4",
     "app": "workspace:*",
     "better-sqlite3-electron": "npm:better-sqlite3@13.0.0",
     "electron-updater": "^6.8.11",

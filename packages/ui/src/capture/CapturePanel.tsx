@@ -1,263 +1,225 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Checkbox, Select } from 'antd';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { MessageKey } from 'i18n';
-import type { CaptureSessionSnapshot, MediaCandidate, TabsState } from '../bridge/types';
+import type {
+  CaptureSessionSnapshot,
+  CaptureStateSnapshot,
+  GlassState,
+  TabsState,
+} from '../bridge/types';
 import { useDesktopEvent } from '../bridge/hooks';
 import { getMediaBaseUrl, refreshMediaBaseUrl } from '../console/runtime';
 import { useI18n } from '../i18n';
+import { captureThumbnailUrl, formatBytes, mediaKind } from './preview';
 import {
-  captureFileUrl,
-  captureThumbnailUrl,
-  formatBytes,
-  initialCandidatePreview,
-  isContextBoundSource,
-  mediaKind,
-  reduceCandidatePreview,
-  type CandidatePreviewEvent,
-  type CandidatePreviewState,
-} from './preview';
+  HOVER_PREVIEW_ERROR_HEIGHT,
+  HOVER_PREVIEW_ERROR_WIDTH,
+  fitHoverPreviewSize,
+  hoverPreviewImageUrl,
+  probeImageSize,
+  renderablePreviewSource,
+} from './hover-preview';
 
 const api = window.desktop;
 
-type SavedItem = CaptureSessionSnapshot['recentItems'][number];
+/** Reset target for the resize divider; the host enforces the real bounds. */
+const DEFAULT_CAPTURE_WIDTH = 320;
 
-interface LocalLogEntry {
-  id: number;
-  kind: string;
-  detail: string;
-}
-
-interface CaptureEvent {
-  kind?: string;
-  at?: unknown;
-  [key: string]: unknown;
-}
+type ActivityEntry = CaptureSessionSnapshot['activity'][number];
 
 interface TabPanelState {
   capture: CaptureSessionSnapshot | null;
-  candidates: MediaCandidate[];
-  selected: Set<number>;
-  previews: Record<string, CandidatePreviewState>;
-  log: LocalLogEntry[];
 }
 
 function emptyTabState(): TabPanelState {
-  return { capture: null, candidates: [], selected: new Set(), previews: {}, log: [] };
-}
-
-function formatEvent(event: CaptureEvent): string {
-  const details: Record<string, unknown> = { ...event };
-  delete details.at;
-  delete details.kind;
-  const text = JSON.stringify(details);
-  return text && text !== '{}' ? text.slice(0, 220) : '';
+  return { capture: null };
 }
 
 function hasAppTab(state: TabsState | null): boolean {
   return state?.tabs.find((tab) => tab.active)?.kind === 'internal';
 }
 
-function kindGlyph(kind: string | undefined): string {
-  switch (kind) {
-    case 'img':
-      return 'IMG';
-    case 'background':
-      return 'BG';
-    case 'poster':
-      return 'VID';
-    default:
-      return 'MED';
-  }
+const STATUS_KEYS: Record<ActivityEntry['status'], MessageKey> = {
+  saved: 'capture.status.saved',
+  skipped: 'capture.status.skipped',
+  failed: 'capture.status.failed',
+  processing: 'capture.status.processing',
+};
+
+const REASON_KEYS: Record<string, MessageKey> = {
+  duplicate: 'capture.reason.duplicate',
+  'too-small': 'capture.reason.too-small',
+  'too-large': 'capture.reason.too-large',
+  'too-large-after-read': 'capture.reason.too-large-after-read',
+  'video-too-small': 'capture.reason.video-too-small',
+  'video-too-large': 'capture.reason.video-too-large',
+  'video-disabled': 'capture.reason.video-disabled',
+  'streaming-segment': 'capture.reason.streaming-segment',
+  'incomplete-coverage': 'capture.reason.incomplete-coverage',
+  'unsupported-media': 'capture.reason.unsupported-media',
+};
+
+function entryStatusText(entry: ActivityEntry, t: (key: MessageKey) => string): string {
+  if (entry.duplicate) return t('capture.status.duplicate');
+  const base = t(STATUS_KEYS[entry.status]);
+  if (entry.status !== 'skipped' || !entry.reason) return base;
+  const reason = REASON_KEYS[entry.reason] ? t(REASON_KEYS[entry.reason]) : entry.reason;
+  return `${base} · ${reason}`;
 }
 
-function SavedItemTile({
-  item,
+function entryStatusTone(entry: ActivityEntry): string {
+  return entry.duplicate ? 'duplicate' : entry.status;
+}
+
+function entryHasMedia(entry: ActivityEntry): boolean {
+  return Boolean(entry.hash) && mediaKind(entry.mimeType) !== 'file';
+}
+
+function entryIsImageSource(entry: ActivityEntry): boolean {
+  if (mediaKind(entry.mimeType) === 'image') return true;
+  return (
+    entry.kind === 'image' ||
+    entry.kind === 'img' ||
+    entry.kind === 'background' ||
+    entry.kind === 'poster'
+  );
+}
+
+function kindGlyph(entry: ActivityEntry): string {
+  const kind = mediaKind(entry.mimeType);
+  if (kind === 'image') return 'IMG';
+  if (kind === 'video') return 'VID';
+  if (entry.kind === 'background') return 'BG';
+  if (entry.kind === 'audio') return 'AUD';
+  return 'MED';
+}
+
+function entryKindLabel(entry: ActivityEntry): string {
+  const kind = mediaKind(entry.mimeType);
+  if (kind === 'image') return 'IMG';
+  if (kind === 'video') return 'VID';
+  if (entry.kind === 'background') return 'BG';
+  if (entry.kind === 'audio') return 'AUD';
+  return 'MED';
+}
+
+function formatTimestamp(value: string): string {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : value;
+}
+
+function FeedRow({
+  entry,
   base,
-  onOpen,
+  expanded,
+  onToggle,
+  onHover,
+  onLeave,
 }: {
-  item: SavedItem;
+  entry: ActivityEntry;
   base: string;
-  onOpen: (item: SavedItem) => void;
+  expanded: boolean;
+  onToggle: (entry: ActivityEntry) => void;
+  onHover: (entry: ActivityEntry, anchorTop: number) => void;
+  onLeave: (entryId: string) => void;
 }) {
   const { t } = useI18n();
   const [failed, setFailed] = useState(false);
-  const kind = mediaKind(item.mimeType);
-  const fallback = failed || kind === 'file';
+  const hasMedia = entryHasMedia(entry);
+  const sourceThumb =
+    !hasMedia &&
+    entry.status === 'skipped' &&
+    !entry.duplicate &&
+    entryIsImageSource(entry) &&
+    renderablePreviewSource(entry.sourceUrl)
+      ? entry.sourceUrl
+      : null;
+  const thumbSrc = hasMedia ? captureThumbnailUrl(entry.hash ?? '', 'small', base) : sourceThumb;
+  const showThumb = Boolean(thumbSrc) && !failed;
+  const statusText = entryStatusText(entry, t);
+  const metaText = entry.size
+    ? `${formatBytes(entry.size)} · ${entry.sourceUrl}`
+    : `${formatTimestamp(entry.at)} · ${entry.sourceUrl}`;
 
   return (
-    <button
-      type="button"
-      className="capture-recent-item"
-      title={formatBytes(item.size)}
-      onClick={() => onOpen(item)}
-    >
-      <span className={`capture-recent-thumb${fallback ? ' is-fallback' : ''}`}>
-        {fallback ? (
-          <span className="capture-recent-fallback" aria-hidden>
-            {kind === 'video' ? 'VID' : kind === 'image' ? 'IMG' : 'MED'}
-          </span>
-        ) : (
-          <img
-            src={captureThumbnailUrl(item.hash, 'large', base)}
-            alt=""
-            loading="lazy"
-            onError={() => setFailed(true)}
-          />
-        )}
-      </span>
-      {item.duplicate ? (
-        <span className="capture-recent-badge">{t('capture.recent.duplicate')}</span>
-      ) : null}
-      <span className="capture-recent-meta">
-        <span className="capture-recent-kind">
-          {kind === 'video' ? 'VID' : kind === 'image' ? 'IMG' : 'MED'}
-        </span>
-        <span>{formatBytes(item.size)}</span>
-      </span>
-    </button>
-  );
-}
-
-function CandidateRow({
-  tabId,
-  candidate,
-  index,
-  checked,
-  preview,
-  onToggle,
-  onPreview,
-}: {
-  tabId: string;
-  candidate: MediaCandidate;
-  index: number;
-  checked: boolean;
-  preview: CandidatePreviewState;
-  onToggle: (index: number, checked: boolean) => void;
-  onPreview: (url: string, event: CandidatePreviewEvent) => void;
-}) {
-  const { t } = useI18n();
-  const rowRef = useRef<HTMLLabelElement | null>(null);
-  const requested = useRef(false);
-
-  useEffect(() => {
-    if (preview.status === 'idle') requested.current = false;
-  }, [preview.status]);
-
-  useEffect(() => {
-    if (preview.status !== 'idle') return;
-    const load = () => {
-      if (requested.current) return;
-      requested.current = true;
-      if (isContextBoundSource(candidate.url)) {
-        onPreview(candidate.url, { type: 'fallback' });
-        return;
-      }
-      onPreview(candidate.url, { type: 'load' });
-      void api
-        .capturePreviewCandidate({ tabId, url: candidate.url, pageUrl: candidate.pageUrl })
-        .then((result) => {
-          onPreview(
-            candidate.url,
-            result.ok ? { type: 'ready', dataUrl: result.dataUrl } : { type: 'fallback' }
-          );
-        })
-        .catch(() => onPreview(candidate.url, { type: 'fallback' }));
-    };
-
-    const node = rowRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      load();
-      return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        load();
-      }
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [candidate.url, candidate.pageUrl, preview.status, tabId, onPreview]);
-
-  const dimensions =
-    candidate.width && candidate.height ? ` · ${candidate.width}×${candidate.height}` : '';
-
-  return (
-    <label ref={rowRef} className="candidate">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onToggle(index, event.target.checked)}
-      />
-      <span
-        className="candidate-thumb"
-        aria-hidden
-        title={
-          preview.status === 'ready'
-            ? undefined
-            : preview.status === 'loading'
-              ? t('capture.preview.loading')
-              : t('capture.preview.unavailable')
-        }
+    <div className="capture-feed-item">
+      <div
+        className="capture-feed-row"
+        onMouseEnter={(event) => onHover(entry, event.currentTarget.getBoundingClientRect().top)}
+        onMouseLeave={() => onLeave(entry.id)}
       >
-        {preview.status === 'ready' ? (
-          <img src={preview.dataUrl} alt="" loading="lazy" />
-        ) : preview.status === 'loading' ? (
-          <span className="candidate-thumb-skeleton" />
-        ) : (
-          <span className="candidate-thumb-icon">{kindGlyph(candidate.kind)}</span>
-        )}
-      </span>
-      <span className="candidate-meta">
-        <span className="candidate-kind">{`${candidate.kind || 'media'}${dimensions}`}</span>
-        <span className="candidate-url" title={candidate.url}>
-          {candidate.url}
+        <span className={`capture-feed-thumb${showThumb ? '' : ' is-fallback'}`}>
+          {showThumb ? (
+            <img src={thumbSrc ?? ''} alt="" loading="lazy" onError={() => setFailed(true)} />
+          ) : (
+            <span aria-hidden>{kindGlyph(entry)}</span>
+          )}
         </span>
-      </span>
-    </label>
-  );
-}
-
-function PreviewOverlay({
-  item,
-  base,
-  onClose,
-}: {
-  item: SavedItem;
-  base: string;
-  onClose: () => void;
-}) {
-  const { t } = useI18n();
-  const kind = mediaKind(item.mimeType);
-  return (
-    <div
-      className="capture-preview-overlay"
-      role="dialog"
-      aria-modal="false"
-      aria-label={t('capture.preview.title')}
-    >
-      <button
-        type="button"
-        className="capture-preview-close"
-        aria-label={t('capture.preview.close')}
-        onClick={onClose}
-      >
-        ×
-      </button>
-      <div className="capture-preview-body">
-        {kind === 'video' ? (
-          <video
-            controls
-            playsInline
-            preload="metadata"
-            poster={captureThumbnailUrl(item.hash, 'large', base)}
-            src={captureFileUrl(item.hash, base)}
-          />
-        ) : (
-          <img src={captureFileUrl(item.hash, base)} alt="" />
-        )}
+        <span className="capture-feed-text" title={entry.sourceUrl}>
+          <span className="capture-feed-kind">{entryKindLabel(entry)}</span>
+          <span className="capture-feed-meta-text">{metaText}</span>
+        </span>
+        <button
+          type="button"
+          className="capture-feed-expand"
+          data-expanded={expanded}
+          aria-expanded={expanded}
+          aria-label={t('capture.detail.toggle')}
+          title={t('capture.detail.toggle')}
+          onClick={() => onToggle(entry)}
+        >
+          <span aria-hidden>▾</span>
+        </button>
+        <span
+          className={`capture-status-dot is-${entryStatusTone(entry)}`}
+          role="img"
+          aria-label={statusText}
+          title={statusText}
+        />
       </div>
-      <div className="capture-preview-meta">{`${item.mimeType} · ${formatBytes(item.size)}`}</div>
+      {expanded ? <EntryMetadata entry={entry} /> : null}
+    </div>
+  );
+}
+
+function EntryMetadata({ entry }: { entry: ActivityEntry }) {
+  const { t } = useI18n();
+  const statusText = entryStatusText(entry, t);
+  const dimensions = entry.width && entry.height ? `${entry.width}×${entry.height}` : '';
+  const rows: Array<[MessageKey, string]> = [
+    ['capture.detail.type', entry.mimeType || entryKindLabel(entry)],
+    ['capture.detail.size', entry.size ? formatBytes(entry.size) : '—'],
+    ['capture.detail.capturedAt', formatTimestamp(entry.at)],
+  ];
+  if (dimensions) rows.push(['capture.detail.dimensions', dimensions]);
+  if (entry.hash) rows.push(['capture.detail.hash', entry.hash]);
+  if (entry.sourceUrl) rows.push(['capture.detail.source', entry.sourceUrl]);
+  if (entry.pageUrl) rows.push(['capture.detail.page', entry.pageUrl]);
+
+  return (
+    <div className="capture-feed-details">
+      <div className="capture-feed-detail-row">
+        <span className="dt">{t('capture.detail.status')}</span>
+        <span className="dd" title={statusText}>
+          {statusText}
+        </span>
+      </div>
+      {rows.map(([key, value]) => (
+        <div className="capture-feed-detail-row" key={key}>
+          <span className="dt">{t(key)}</span>
+          <span className="dd" title={value}>
+            {value}
+          </span>
+        </div>
+      ))}
+      {entry.duplicate ? (
+        <div className="capture-feed-detail-note">{t('capture.detail.duplicateNote')}</div>
+      ) : null}
     </div>
   );
 }
@@ -265,43 +227,67 @@ function PreviewOverlay({
 export function CapturePanel() {
   const { t } = useI18n();
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [activeTabUrl, setActiveTabUrl] = useState('');
   const [records, setRecords] = useState<Record<string, TabPanelState>>({});
   const [activeTabIsApp, setActiveTabIsApp] = useState(false);
   const [mediaBase, setMediaBase] = useState<string>(() => getMediaBaseUrl());
-  const [previewItem, setPreviewItem] = useState<SavedItem | null>(null);
-  const logId = useRef(0);
+  const [glass, setGlass] = useState<GlassState | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    width: number;
+    frame: number | null;
+  } | null>(null);
+  const hoverToken = useRef(0);
+  const hoverEntryId = useRef<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const current = activeTabId ? records[activeTabId] : undefined;
   const capture = current?.capture ?? null;
-  const candidates = current?.candidates ?? [];
-  const selected = current?.selected ?? new Set<number>();
-  const localLog = current?.log ?? [];
-  const recentItems = capture?.recentItems ?? [];
+  const feed = capture?.activity ?? [];
+  const sessionActive = capture?.status === 'active';
+  const disabledByTab = activeTabIsApp || !activeTabId;
 
-  function updateTab(tabId: string, updater: (current: TabPanelState) => TabPanelState) {
-    setRecords((existing) => ({
-      ...existing,
-      [tabId]: updater(existing[tabId] ?? emptyTabState()),
-    }));
-  }
+  const panelTitle = (() => {
+    if (disabledByTab) return t('capture.title');
+    const raw = activeTabUrl || capture?.pageUrl || '';
+    try {
+      const host = new URL(raw).hostname.replace(/^www\./, '');
+      if (host) return host;
+    } catch {
+      // Fall back to the generic panel title.
+    }
+    return t('capture.title');
+  })();
 
-  const updatePreview = useCallback((tabId: string, url: string, event: CandidatePreviewEvent) => {
-    setRecords((existing) => {
-      const entry = existing[tabId] ?? emptyTabState();
-      const previous = entry.previews[url] ?? { status: 'idle' as const };
-      return {
+  const updateTab = useCallback(
+    (tabId: string, updater: (current: TabPanelState) => TabPanelState) => {
+      setRecords((existing) => ({
         ...existing,
-        [tabId]: {
-          ...entry,
-          previews: { ...entry.previews, [url]: reduceCandidatePreview(previous, event) },
-        },
-      };
-    });
+        [tabId]: updater(existing[tabId] ?? emptyTabState()),
+      }));
+    },
+    []
+  );
+
+  const hideHover = useCallback(() => {
+    hoverEntryId.current = null;
+    hoverToken.current += 1;
+    void api.captureHoverPreviewHide().catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    hideHover();
+    setExpandedId(null);
+  }, [activeTabId, hideHover]);
+
+  useEffect(() => () => hideHover(), [hideHover]);
 
   useDesktopEvent(api.onTabs, (state: TabsState) => {
     if (!state || !Array.isArray(state.tabs)) return;
     setActiveTabId(state.activeTabId);
+    setActiveTabUrl(state.tabs.find((tab) => tab.active)?.url ?? '');
     setActiveTabIsApp(hasAppTab(state));
     setRecords((existing) => {
       const ids = new Set(state.tabs.map((tab) => tab.id));
@@ -313,7 +299,7 @@ export function CapturePanel() {
     });
   });
 
-  useDesktopEvent(api.onCaptureState, (state: CaptureSessionSnapshot) => {
+  useDesktopEvent(api.onCaptureState, (state: CaptureStateSnapshot) => {
     if (!state?.tabId) return;
     updateTab(state.tabId, (entry) => ({ ...entry, capture: state }));
   });
@@ -328,18 +314,100 @@ export function CapturePanel() {
     };
   }, []);
 
-  useEffect(() => {
-    setPreviewItem(null);
-  }, [activeTabId]);
+  useDesktopEvent(api.onGlass, (state) => {
+    if (state) setGlass(state);
+  });
 
   useEffect(() => {
-    if (!previewItem) return;
+    let active = true;
+    api
+      .getGlass()
+      .then((state) => {
+        if (active && state) setGlass(state);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const glassActive = glass?.active === true;
+    document.body.classList.toggle('window-glass', glassActive);
+    document.body.classList.toggle('glass-liquid', glassActive && glass?.backend === 'liquid');
+  }, [glass]);
+
+  function sendWidth(width: number, commit: boolean): void {
+    void api.capturePanelSetWidth(width, commit).catch(() => undefined);
+  }
+
+  function flushDragWidth(width: number): void {
+    const current = drag.current;
+    if (!current) return;
+    current.width = width;
+    if (current.frame !== null) return;
+    current.frame = requestAnimationFrame(() => {
+      const pending = drag.current;
+      if (!pending) return;
+      pending.frame = null;
+      sendWidth(pending.width, false);
+    });
+  }
+
+  function stopDrag(commit: boolean): void {
+    const current = drag.current;
+    if (!current) return;
+    if (current.frame !== null) cancelAnimationFrame(current.frame);
+    drag.current = null;
+    document.body.classList.remove('capture-resizing');
+    if (commit) sendWidth(current.width, true);
+  }
+
+  function onDividerPointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const width = window.innerWidth;
+    drag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: width,
+      width,
+      frame: null,
+    };
+    document.body.classList.add('capture-resizing');
+  }
+
+  function onDividerPointerMove(event: ReactPointerEvent<HTMLDivElement>): void {
+    const current = drag.current;
+    if (!current || event.pointerId !== current.pointerId) return;
+    flushDragWidth(Math.round(current.startWidth + (current.startX - event.clientX)));
+  }
+
+  function onDividerPointerUp(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    stopDrag(true);
+  }
+
+  function onDividerPointerCancel(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    stopDrag(false);
+  }
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPreviewItem(null);
+      const current = drag.current;
+      if (event.key !== 'Escape' || !current) return;
+      event.preventDefault();
+      const start = current.startWidth;
+      if (current.frame !== null) cancelAnimationFrame(current.frame);
+      drag.current = null;
+      document.body.classList.remove('capture-resizing');
+      sendWidth(start, false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [previewItem]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -348,6 +416,7 @@ export function CapturePanel() {
       .then((state) => {
         if (cancelled || !state || !Array.isArray(state.tabs)) return;
         setActiveTabId(state.activeTabId);
+        setActiveTabUrl(state.tabs.find((tab) => tab.active)?.url ?? '');
         setActiveTabIsApp(hasAppTab(state));
       })
       .catch(() => undefined);
@@ -369,229 +438,128 @@ export function CapturePanel() {
     return () => {
       cancelled = true;
     };
-  }, [activeTabId]);
+  }, [activeTabId, updateTab]);
 
-  function appendLocal(kind: string, detail: unknown) {
-    if (!activeTabId) return;
-    logId.current += 1;
-    const entry: LocalLogEntry = {
-      id: logId.current,
-      kind,
-      detail: String(detail ?? ''),
-    };
-    updateTab(activeTabId, (current) => ({ ...current, log: [entry, ...current.log] }));
-  }
-
-  async function scanPage() {
+  function toggleCapture(): void {
     if (!activeTabId) return;
     const tabId = activeTabId;
-    const result = await api.captureScan(tabId);
-    if (!result || result.ok === false) {
-      appendLocal('ui-error', result?.error || t('capture.scanFailed'));
+    if (sessionActive) {
+      void api.captureStop(tabId).catch(() => undefined);
       return;
     }
-    const found = result.result?.candidates || [];
-    updateTab(tabId, (current) => ({
-      ...current,
-      candidates: found,
-      selected: new Set(),
-      previews: {},
-    }));
-    appendLocal('scan', `${found.length}/${result.result?.totalFound ?? 0} candidates`);
+    void api
+      .captureStart(tabId)
+      .then((result) => {
+        if (result && result.ok === false) {
+          // The toggle reflects session state; a failed start leaves it idle.
+        }
+      })
+      .catch(() => undefined);
   }
 
-  async function saveSelectedCandidates() {
-    if (!activeTabId) return;
-    const picked = [...selected]
-      .sort((a, b) => a - b)
-      .map((index) => candidates[index])
-      .filter((candidate): candidate is MediaCandidate => Boolean(candidate));
-    if (picked.length === 0) return;
-
-    const tabId = activeTabId;
-    const result = await api.captureSaveCandidates(picked, tabId);
-    if (!result || result.ok === false) {
-      appendLocal('ui-error', result?.error || t('capture.saveFailed'));
+  function startHover(entry: ActivityEntry, anchorTop: number): void {
+    hoverEntryId.current = entry.id;
+    const token = ++hoverToken.current;
+    if (entry.status === 'processing') {
+      void api.captureHoverPreviewHide().catch(() => undefined);
       return;
     }
-    appendLocal('one-shot', JSON.stringify(result.result));
-    updateTab(tabId, (current) => ({
-      ...current,
-      candidates: [],
-      selected: new Set(),
-      previews: {},
-    }));
+
+    const url = hoverPreviewImageUrl(entry, mediaBase);
+    if (!url) {
+      void api
+        .captureHoverPreview({
+          error: true,
+          width: HOVER_PREVIEW_ERROR_WIDTH,
+          height: HOVER_PREVIEW_ERROR_HEIGHT,
+          anchorTop,
+        })
+        .catch(() => undefined);
+      return;
+    }
+
+    const known = entry.width && entry.height ? { width: entry.width, height: entry.height } : null;
+    void (known ? Promise.resolve(known) : probeImageSize(url)).then((natural) => {
+      if (token !== hoverToken.current) return;
+      const size = fitHoverPreviewSize(natural?.width, natural?.height);
+      void api
+        .captureHoverPreview({
+          url,
+          error: natural ? undefined : true,
+          width: size.width,
+          height: size.height,
+          anchorTop,
+        })
+        .catch(() => undefined);
+    });
   }
 
-  const disabledByTab = activeTabIsApp || !activeTabId;
-  const sessionActive = capture?.status === 'active';
-  const counters = capture?.counters;
-  const counterEntries: Array<[MessageKey, number]> = [
-    ['capture.counter.saved', counters?.saved ?? 0],
-    ['capture.counter.duplicate', counters?.duplicate ?? 0],
-    ['capture.counter.skipped', counters?.skipped ?? 0],
-    ['capture.counter.failed', counters?.failed ?? 0],
-    ['capture.counter.images', counters?.imagesSaved ?? 0],
-    ['capture.counter.videos', counters?.videosSaved ?? 0],
-    ['capture.counter.muxed', counters?.videosMuxed ?? 0],
-  ];
-  const events = Array.isArray(capture?.events) ? capture.events.slice(0, 60) : [];
-  const statusText = disabledByTab
-    ? t('capture.notWebPage')
-    : !capture
-      ? t('capture.notStarted')
-      : sessionActive
-        ? t('capture.active', { target: capture.targetLabel || capture.pageUrl || '' })
-        : capture.status === 'error'
-          ? t('capture.interrupted', {
-              reason: capture.errorReason || t('capture.unknownReason'),
-            })
-          : capture.status === 'stopped'
-            ? t('capture.stopped')
-            : t('capture.notStarted');
+  function endHover(entryId: string): void {
+    if (hoverEntryId.current !== entryId) return;
+    hideHover();
+  }
 
   return (
     <section id="capture">
-      <h2>{t('capture.title')}</h2>
-      <div className="capture-controls">
-        <Button
-          type="primary"
-          disabled={disabledByTab || sessionActive}
-          onClick={() => {
-            void api.captureStart(activeTabId ?? undefined).then((result) => {
-              if (result && result.ok === false) appendLocal('ui-error', result.error);
-            });
-          }}
-        >
-          {t('capture.start')}
-        </Button>
-        <Button
-          disabled={disabledByTab || !sessionActive}
-          onClick={() => {
-            void api.captureStop(activeTabId ?? undefined).then((result) => {
-              if (result && result.ok === false) appendLocal('ui-error', result.error);
-            });
-          }}
-        >
-          {t('capture.stop')}
-        </Button>
-      </div>
-      <label className="field">
-        <span>{t('capture.videoMode')}</span>
-        <Select
-          size="small"
-          value={capture?.videoMode || 'off'}
+      <div
+        className="capture-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t('capture.resizer.label')}
+        onPointerDown={onDividerPointerDown}
+        onPointerMove={onDividerPointerMove}
+        onPointerUp={onDividerPointerUp}
+        onPointerCancel={onDividerPointerCancel}
+        onDoubleClick={() => {
+          if (!drag.current) sendWidth(DEFAULT_CAPTURE_WIDTH, true);
+        }}
+      />
+      <header className="capture-header">
+        <h2 title={activeTabUrl || undefined}>{panelTitle}</h2>
+        <button
+          type="button"
+          className="capture-toggle"
+          data-active={sessionActive}
           disabled={disabledByTab}
-          onChange={(value) => void api.captureSetVideoMode(value, activeTabId ?? undefined)}
-          options={[
-            { value: 'off', label: t('capture.videoMode.off') },
-            { value: 're-download', label: 're-download' },
-            { value: 'buffer-only', label: 'buffer-only' },
-          ]}
-        />
-      </label>
-      <label className="check">
-        <Checkbox
-          checked={Boolean(capture?.gapFill)}
-          disabled={disabledByTab}
-          onChange={(event) =>
-            void api.captureSetGapFill(event.target.checked, activeTabId ?? undefined)
+          aria-label={sessionActive ? t('capture.toggle.stop') : t('capture.toggle.start')}
+          title={
+            disabledByTab
+              ? t('capture.notWebPage')
+              : sessionActive
+                ? t('capture.toggle.stop')
+                : t('capture.toggle.start')
           }
-        />
-        <span>{t('capture.gapFill')}</span>
-      </label>
-      <div className="muted">{statusText}</div>
-      <div className="counters">
-        {!disabledByTab &&
-          counterEntries.map(([label, value]) => (
-            <span key={label} className="counter">{`${t(label)} ${value}`}</span>
-          ))}
-      </div>
-      <div className="capture-recent">
-        <div className="capture-recent-head">{t('capture.recent.title')}</div>
-        {disabledByTab ? (
-          <div className="muted">{t('capture.notWebPage')}</div>
-        ) : recentItems.length === 0 ? (
-          <div className="muted">{t('capture.recent.empty')}</div>
-        ) : (
-          <div className="capture-recent-grid">
-            {[0, 1].map((column) => (
-              <div key={column} className="capture-recent-col">
-                {recentItems
-                  .filter((_item, index) => index % 2 === column)
-                  .map((item, index) => (
-                    <SavedItemTile
-                      key={`${item.hash}-${item.capturedAt}-${column}-${index}`}
-                      item={item}
-                      base={mediaBase}
-                      onOpen={setPreviewItem}
-                    />
-                  ))}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="capture-actions">
-        <Button disabled={disabledByTab} onClick={() => void scanPage()}>
-          {t('capture.scanPage')}
-        </Button>
-        <Button
-          disabled={disabledByTab || selected.size === 0}
-          onClick={() => void saveSelectedCandidates()}
+          onClick={toggleCapture}
         >
-          {t('capture.saveSelected')}
-        </Button>
+          <svg className="capture-toggle-play" viewBox="0 0 24 24" aria-hidden focusable="false">
+            <path d="M8 5.5v13l11-6.5z" fill="currentColor" />
+          </svg>
+          <span className="capture-toggle-stop" aria-hidden />
+        </button>
+      </header>
+      <div className="capture-body">
+        <div className="capture-feed" onScroll={hideHover}>
+          {disabledByTab ? (
+            <div className="capture-feed-empty muted">{t('capture.notWebPage')}</div>
+          ) : feed.length === 0 ? (
+            <div className="capture-feed-empty muted">{t('capture.feed.empty')}</div>
+          ) : (
+            feed.map((entry) => (
+              <FeedRow
+                key={entry.id}
+                entry={entry}
+                base={mediaBase}
+                expanded={expandedId === entry.id}
+                onToggle={(picked) =>
+                  setExpandedId((current) => (current === picked.id ? null : picked.id))
+                }
+                onHover={startHover}
+                onLeave={endHover}
+              />
+            ))
+          )}
+        </div>
       </div>
-      <div className="candidates">
-        {disabledByTab ? null : candidates.length === 0 ? (
-          <div className="muted">{t('capture.notScanned')}</div>
-        ) : (
-          candidates.map((candidate, index) => (
-            <CandidateRow
-              key={`${candidate.url}-${index}`}
-              tabId={activeTabId ?? ''}
-              candidate={candidate}
-              index={index}
-              checked={selected.has(index)}
-              preview={current?.previews[candidate.url] ?? initialCandidatePreview(candidate.url)}
-              onToggle={(target, checked) => {
-                if (!activeTabId) return;
-                updateTab(activeTabId, (entry) => {
-                  const next = new Set(entry.selected);
-                  if (checked) next.add(target);
-                  else next.delete(target);
-                  return { ...entry, selected: next };
-                });
-              }}
-              onPreview={(url, event) => {
-                if (activeTabId) updatePreview(activeTabId, url, event);
-              }}
-            />
-          ))
-        )}
-      </div>
-      <div className="capture-log">
-        {!disabledByTab &&
-          localLog.map((entry) => (
-            <div key={entry.id} className="event">
-              <span className="event-kind">{entry.kind}</span> {entry.detail}
-            </div>
-          ))}
-        {!disabledByTab &&
-          events.map((event, index) => {
-            const details = formatEvent(event as CaptureEvent);
-            return (
-              <div key={index} className="event">
-                <span className="event-kind">{String(event.kind || 'event')}</span>
-                {details ? ` ${details}` : null}
-              </div>
-            );
-          })}
-      </div>
-      {previewItem ? (
-        <PreviewOverlay item={previewItem} base={mediaBase} onClose={() => setPreviewItem(null)} />
-      ) : null}
     </section>
   );
 }

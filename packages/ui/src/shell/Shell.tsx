@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useReducer,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -14,20 +15,20 @@ import {
   CloseOutlined,
   DownOutlined,
   EnvironmentOutlined,
+  LockOutlined,
   MessageOutlined,
   MoreOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  SearchOutlined,
   StopOutlined,
   UpOutlined,
   VideoCameraOutlined,
-  ZoomInOutlined,
-  ZoomOutOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
-import { Dropdown } from 'antd';
+import { Popover } from 'antd';
 import type {
   BackendState,
+  CaptureSessionSnapshot,
   ConfirmRequestState,
   GlassState,
   NavigationState,
@@ -36,14 +37,25 @@ import type {
   PanelState,
   PermissionQueueSnapshot,
   PermissionRequestState,
+  SitePermissionDecision,
   TabsState,
+  ToolsMenuAction,
+  ToolsMenuSnapshot,
   ZoomState,
   WindowChromeState,
 } from '../bridge/types';
 import { useDesktopEvent } from '../bridge/hooks';
 import { useI18n } from '../i18n';
 import { BackendNotice, shouldShowBackendNotice } from './BackendNotice';
-import { shouldApplyInlineCompletion, shouldKeepAddressDraft } from './omnibox-state';
+import {
+  shouldApplyInlineCompletion,
+  shouldEndSessionOnChromePointer,
+  shouldSyncAddressFromNavigation,
+} from './omnibox-state';
+import { initialLoadBarState, reduceLoadBar } from './load-progress';
+import { useLoadProgressLayer } from './use-load-progress';
+import { originOf, siteChipState } from './site-chip-state';
+import { zoomChipState } from './zoom-chip-state';
 import { TabStrip } from './TabStrip';
 import { elideUrl } from './url-display';
 
@@ -64,6 +76,10 @@ export function Shell() {
   const { t } = useI18n();
   const [nav, setNav] = useState<NavigationState | null>(null);
   const [tabs, setTabs] = useState<TabsState>({ tabs: [], activeTabId: null });
+  const [captureRipples, setCaptureRipples] = useState<number[]>([]);
+  const seenSavedRef = useRef(new Map<string, { ids: Set<string>; ready: boolean }>());
+  const rippleSeqRef = useRef(0);
+  const rippleTimersRef = useRef<number[]>([]);
   const [panels, setPanels] = useState<PanelState>({
     chatOpen: true,
     captureOpen: false,
@@ -88,12 +104,18 @@ export function Shell() {
   const [permissionRequests, setPermissionRequests] = useState<PermissionRequestState[]>([]);
   const [confirm, setConfirm] = useState<ConfirmRequestState | null>(null);
   const [backendState, setBackendState] = useState<BackendState | null>(null);
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const toolsOpenRef = useRef(false);
+  type ChromePopoverOwner = 'tools' | 'site' | 'zoom';
+  const [openPopover, setOpenPopover] = useState<ChromePopoverOwner | null>(null);
+  const openPopoverRef = useRef<ChromePopoverOwner | null>(null);
+  const [siteDecisions, setSiteDecisions] = useState<SitePermissionDecision[]>([]);
+  const [siteLoadedOrigin, setSiteLoadedOrigin] = useState<string | null>(null);
+  const [siteBusy, setSiteBusy] = useState<string | null>(null);
 
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
-  const addressFocusedRef = useRef(false);
+  const [sessionActive, setSessionActive] = useState(false);
+  const sessionActiveRef = useRef(false);
+  const navRef = useRef<NavigationState | null>(null);
   const [suggestions, setSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selectedSuggestion, setSelectedSuggestion] = useState(-1);
   const addressRef = useRef<HTMLInputElement>(null);
@@ -102,10 +124,32 @@ export function Shell() {
   const inlineSuppressed = useRef(false);
   const suggestionMoved = useRef(false);
   const omniboxTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const omniboxBlurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const omniboxRequest = useRef(0);
   const findInputRef = useRef<HTMLInputElement>(null);
   const findTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [loadBar, dispatchLoadBar] = useReducer(reduceLoadBar, initialLoadBarState);
+  const loadBarRef = useLoadProgressLayer(loadBar);
+
+  navRef.current = nav;
+
+  useEffect(() => {
+    dispatchLoadBar({
+      type: 'sync',
+      loading: nav?.loading === true,
+      progress: nav?.loadProgress ?? 0,
+      tabId: tabs.activeTabId ?? null,
+    });
+  }, [nav?.loading, nav?.loadProgress, tabs.activeTabId]);
+
+  useEffect(() => {
+    if (loadBar.phase !== 'completing' && loadBar.phase !== 'fading') return;
+    // The fade waits for the completion fill (150 ms) before its 200 ms tween.
+    const delay = loadBar.phase === 'completing' ? 600 : 380;
+    const type = loadBar.phase === 'completing' ? 'settle' : 'hide';
+    const timer = setTimeout(() => dispatchLoadBar({ type }), delay);
+    return () => clearTimeout(timer);
+  }, [loadBar.phase]);
 
   const showError = useCallback((message: string) => setShellError(message), []);
 
@@ -117,6 +161,57 @@ export function Shell() {
       chatDock: state.chatDock ?? current.chatDock,
     }));
   }, []);
+
+  const beginAddressSession = useCallback(() => {
+    if (sessionActiveRef.current) return;
+    sessionActiveRef.current = true;
+    setSessionActive(true);
+    void api.omniboxSession(true).catch(() => undefined);
+  }, []);
+
+  const endAddressSession = useCallback(() => {
+    if (!sessionActiveRef.current) return;
+    sessionActiveRef.current = false;
+    setSessionActive(false);
+    typedPrefix.current = '';
+    inlineValue.current = null;
+    inlineSuppressed.current = false;
+    suggestionMoved.current = false;
+    setSuggestions([]);
+    setSelectedSuggestion(-1);
+    setAddress(elideUrl(navRef.current?.url || ''));
+    void api.omniboxSession(false).catch(() => undefined);
+  }, []);
+
+  useEffect(() => api.onOmniboxClosed(() => endAddressSession()), [endAddressSession]);
+
+  /*
+   * Focus alone cannot restart editing: after Escape the field keeps focus, so
+   * a later click or keystroke must reopen the session it just closed.
+   */
+  const ensureAddressSession = useCallback((): boolean => {
+    if (sessionActiveRef.current) return false;
+    beginAddressSession();
+    inlineSuppressed.current = false;
+    suggestionMoved.current = false;
+    inlineValue.current = null;
+    return true;
+  }, [beginAddressSession]);
+
+  useEffect(() => {
+    if (!sessionActive) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const ends = shouldEndSessionOnChromePointer({
+        sessionActive: sessionActiveRef.current,
+        targetIsAddressInput: event.target === addressRef.current,
+      });
+      if (!ends) return;
+      endAddressSession();
+      void api.omniboxClose().catch(() => undefined);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [sessionActive, endAddressSession]);
 
   const activeTab = tabs.tabs.find((tab) => tab.active) ?? null;
 
@@ -158,6 +253,47 @@ export function Shell() {
 
   useDesktopEvent(api.onState, setNav);
   useDesktopEvent(api.onTabs, setTabs);
+
+  useDesktopEvent(api.onCaptureState, (snapshot: CaptureSessionSnapshot) => {
+    if (!snapshot?.tabId || !Array.isArray(snapshot.activity)) return;
+    const savedImages = snapshot.activity.filter(
+      (item) =>
+        item.status === 'saved' &&
+        (item.kind === 'image' || item.kind === 'img' || item.mimeType?.startsWith('image/'))
+    );
+    const entry = seenSavedRef.current.get(snapshot.tabId) ?? {
+      ids: new Set<string>(),
+      ready: false,
+    };
+    const fresh: string[] = [];
+    for (const item of savedImages) {
+      const key = `${item.id}@${item.at}@${item.hash ?? ''}`;
+      if (entry.ids.has(key)) continue;
+      entry.ids.add(key);
+      fresh.push(key);
+    }
+    const firstSnapshot = !entry.ready;
+    seenSavedRef.current.set(snapshot.tabId, { ids: entry.ids, ready: true });
+    if (firstSnapshot || fresh.length === 0) return;
+    if (snapshot.tabId !== tabs.activeTabId || snapshot.status !== 'active') return;
+
+    for (let index = 0; index < Math.min(fresh.length, 3); index += 1) {
+      const id = ++rippleSeqRef.current;
+      setCaptureRipples((list) => [...list.slice(-3), id]);
+      const timer = window.setTimeout(() => {
+        setCaptureRipples((list) => list.filter((item) => item !== id));
+      }, 750);
+      rippleTimersRef.current.push(timer);
+    }
+  });
+
+  useEffect(
+    () => () => {
+      for (const timer of rippleTimersRef.current) window.clearTimeout(timer);
+      rippleTimersRef.current = [];
+    },
+    []
+  );
   useDesktopEvent(api.onPanels, applyPanelState);
   useDesktopEvent(api.onPermissionQueue, (snapshot: PermissionQueueSnapshot) => {
     if (!snapshot) return;
@@ -248,8 +384,9 @@ export function Shell() {
   }, [applyPanelState]);
 
   useEffect(() => {
-    if (!addressFocused) setAddress(elideUrl(nav?.url || ''));
-  }, [nav?.url, addressFocused]);
+    if (!shouldSyncAddressFromNavigation(sessionActiveRef.current)) return;
+    setAddress(elideUrl(nav?.url || ''));
+  }, [nav?.url]);
 
   useEffect(() => {
     if (!addressFocused) return;
@@ -310,6 +447,7 @@ export function Shell() {
 
   const createBrowserTab = useCallback(async () => {
     setShellError('');
+    endAddressSession();
     try {
       const result = await api.tabCreate();
       if (!result?.ok) {
@@ -322,7 +460,7 @@ export function Shell() {
     } catch (err) {
       setShellError(errorText(err));
     }
-  }, [t]);
+  }, [endAddressSession, t]);
 
   const muteBrowserTab = useCallback(
     async (tabId: string, muted: boolean) => {
@@ -339,6 +477,7 @@ export function Shell() {
   const activateBrowserTab = useCallback(
     async (tabId: string, focus = true) => {
       setShellError('');
+      endAddressSession();
       try {
         const result = await api.tabActivate(tabId, focus);
         if (!result?.ok) {
@@ -352,7 +491,7 @@ export function Shell() {
         setShellError(errorText(err));
       }
     },
-    [t]
+    [endAddressSession, t]
   );
 
   const closeBrowserTab = useCallback(
@@ -389,19 +528,20 @@ export function Shell() {
   );
 
   const setChromePopover = useCallback(
-    async (open: boolean) => {
-      toolsOpenRef.current = open;
-      setToolsOpen(open);
+    async (owner: ChromePopoverOwner | null) => {
+      if (openPopoverRef.current === owner) return;
+      openPopoverRef.current = owner;
+      setOpenPopover(owner);
       try {
-        const result = await api.setChromePopover(open);
-        if (open && !result?.ok) {
-          toolsOpenRef.current = false;
-          setToolsOpen(false);
+        const result = await api.setChromePopover(owner !== null);
+        if (owner !== null && !result?.ok) {
+          openPopoverRef.current = null;
+          setOpenPopover(null);
         }
       } catch (err) {
-        if (open) {
-          toolsOpenRef.current = false;
-          setToolsOpen(false);
+        if (owner !== null) {
+          openPopoverRef.current = null;
+          setOpenPopover(null);
         }
         showError(errorText(err));
       }
@@ -409,9 +549,12 @@ export function Shell() {
     [showError]
   );
 
-  function onToolsOpenChange(open: boolean): void {
-    if (open === toolsOpenRef.current) return;
-    void setChromePopover(open);
+  function onPopoverOpenChange(owner: ChromePopoverOwner, open: boolean): void {
+    if (open) {
+      if (openPopoverRef.current !== owner) void setChromePopover(owner);
+      return;
+    }
+    if (openPopoverRef.current === owner) void setChromePopover(null);
   }
 
   const capturingActiveTab = tabs.tabs.some((tab) => tab.active && tab.capturing);
@@ -420,10 +563,58 @@ export function Shell() {
     ? permissionRequests.filter((request) => request.tabId === tabs.activeTabId)
     : [];
   const permissionBadgeCount = activePermissionRequests.length;
+  const siteState = activeTab ? siteChipState(activeTab) : { visible: false, insecure: false };
+  const siteOrigin = activeTab ? originOf(activeTab.url) : null;
+  const zoomChip = zoomChipState(zoom?.percent);
 
   useEffect(() => {
-    void api.permissionBubbleFocus(addressFocused).catch(() => undefined);
-  }, [addressFocused]);
+    if (openPopover !== 'site' || !siteOrigin) return;
+    let active = true;
+    setSiteDecisions([]);
+    setSiteLoadedOrigin(null);
+    api
+      .permissionDecisionsList()
+      .then((result) => {
+        if (!active) return;
+        setSiteDecisions((result?.decisions ?? []).filter((entry) => entry.origin === siteOrigin));
+        setSiteLoadedOrigin(siteOrigin);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSiteDecisions([]);
+        setSiteLoadedOrigin(siteOrigin);
+      });
+    return () => {
+      active = false;
+    };
+  }, [openPopover, siteOrigin]);
+
+  // Site info is scoped to one origin; a tab switch or a new URL closes it.
+  useEffect(() => {
+    if (openPopoverRef.current === 'site') void setChromePopover(null);
+  }, [tabs.activeTabId, activeTab?.url, setChromePopover]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .zoomGet()
+      .then((result) => {
+        if (active && result?.zoom) setZoom(result.zoom);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [tabs.activeTabId]);
+
+  // Resetting to 100% unmounts the chip, so the popover must close explicitly.
+  useEffect(() => {
+    if (openPopoverRef.current === 'zoom' && !zoomChip.visible) void setChromePopover(null);
+  }, [zoomChip.visible, setChromePopover]);
+
+  useEffect(() => {
+    void api.permissionBubbleFocus(sessionActive).catch(() => undefined);
+  }, [sessionActive]);
 
   useEffect(() => {
     if (permissionBadgeCount === 0) return;
@@ -462,6 +653,14 @@ export function Shell() {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       if (document.activeElement === addressRef.current) return;
+      if (openPopoverRef.current) {
+        event.preventDefault();
+        if (openPopoverRef.current === 'tools') {
+          api.toolsMenuState({ open: false }).catch(() => {});
+        }
+        void setChromePopover(null);
+        return;
+      }
       if (confirm) {
         event.preventDefault();
         void respond(false);
@@ -474,9 +673,34 @@ export function Shell() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeFindBar, confirm, findOpen, respond]);
+  }, [closeFindBar, confirm, findOpen, respond, setChromePopover]);
+
+  useEffect(() => {
+    if (openPopover !== 'tools') return;
+    pushToolsMenuSnapshot();
+  }, [openPopover, zoom, activeTab?.url]);
+
+  useEffect(() => {
+    if (openPopover !== 'tools') return;
+    const onPointerDown = (event: PointerEvent) => {
+      const el = event.target as HTMLElement | null;
+      if (el && typeof el.closest === 'function' && el.closest('#more')) return;
+      closeToolsMenu();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [openPopover]);
 
   const errorMessage = shellError || nav?.error || '';
+  const addressFieldClass = [
+    'address-field',
+    siteState.visible ? 'has-site' : '',
+    siteState.insecure ? 'site-insecure' : '',
+    zoomChip.visible ? 'has-zoom' : '',
+    permissionBadgeCount > 0 ? 'has-permission' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   function currentAddressRect(): OmniboxRect | null {
     const element = addressRef.current;
@@ -488,6 +712,7 @@ export function Shell() {
   function applyOmniboxResults(
     result: { suggestions?: OmniboxSuggestion[]; inline?: string | null } | null
   ): void {
+    if (!sessionActiveRef.current) return;
     const element = addressRef.current;
     if (!element || document.activeElement !== element) return;
     const list = Array.isArray(result?.suggestions) ? result.suggestions : [];
@@ -523,6 +748,7 @@ export function Shell() {
   }
 
   function runOmniboxQuery(query: string, immediate = false): void {
+    if (!sessionActiveRef.current) return;
     const rect = currentAddressRect();
     if (!rect) return;
     if (omniboxTimer.current) clearTimeout(omniboxTimer.current);
@@ -542,35 +768,18 @@ export function Shell() {
 
   function closeOmnibox(): void {
     if (omniboxTimer.current) clearTimeout(omniboxTimer.current);
-    if (omniboxBlurTimer.current) clearTimeout(omniboxBlurTimer.current);
     omniboxTimer.current = null;
-    omniboxBlurTimer.current = null;
-    setSuggestions([]);
-    setSelectedSuggestion(-1);
-    inlineValue.current = null;
-    inlineSuppressed.current = false;
-    suggestionMoved.current = false;
+    endAddressSession();
     void api.omniboxClose().catch(() => undefined);
   }
 
   function onAddressFocus(): void {
-    if (toolsOpenRef.current) void setChromePopover(false);
-    if (omniboxBlurTimer.current) {
-      clearTimeout(omniboxBlurTimer.current);
-      omniboxBlurTimer.current = null;
-    }
-    if (addressFocusedRef.current) return;
-
-    const url = nav?.url || '';
-    const keepDraft = shouldKeepAddressDraft(typedPrefix.current, url);
-
-    addressFocusedRef.current = true;
+    if (openPopoverRef.current) void setChromePopover(null);
     setAddressFocused(true);
+    if (sessionActiveRef.current) return;
 
-    // The omnibox overlay is a separate view and can briefly move focus on
-    // macOS. Never overwrite a draft just because focus bounced back.
-    if (keepDraft) return;
-
+    beginAddressSession();
+    const url = navRef.current?.url || '';
     inlineSuppressed.current = false;
     suggestionMoved.current = false;
     typedPrefix.current = url;
@@ -584,23 +793,20 @@ export function Shell() {
   }
 
   function onAddressBlur(): void {
-    addressFocusedRef.current = false;
     setAddressFocused(false);
     setSelectedSuggestion(-1);
-    if (omniboxBlurTimer.current) clearTimeout(omniboxBlurTimer.current);
-    omniboxBlurTimer.current = setTimeout(() => {
-      omniboxBlurTimer.current = null;
-      if (!addressFocusedRef.current) {
-        setAddress(elideUrl(nav?.url || ''));
-        typedPrefix.current = '';
-        inlineValue.current = null;
-        setSuggestions([]);
+    requestAnimationFrame(() => {
+      if (!sessionActiveRef.current) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== addressRef.current) {
+        endAddressSession();
+        void api.omniboxClose().catch(() => undefined);
       }
-      void api.omniboxClose().catch(() => undefined);
-    }, 150);
+    });
   }
 
   function changeAddress(value: string, composing = false): void {
+    ensureAddressSession();
     typedPrefix.current = value;
     inlineValue.current = null;
     suggestionMoved.current = false;
@@ -624,11 +830,7 @@ export function Shell() {
   }
 
   function acceptSuggestion(suggestion: OmniboxSuggestion, newTab = false): void {
-    setSuggestions([]);
-    setSelectedSuggestion(-1);
-    inlineValue.current = null;
-    inlineSuppressed.current = false;
-    suggestionMoved.current = false;
+    endAddressSession();
     void api
       .omniboxAccept({ id: suggestion.id, newTab })
       .then((result) => {
@@ -639,11 +841,22 @@ export function Shell() {
 
   async function submitAddress(options: { newTab?: boolean; forceUrl?: boolean } = {}) {
     const value = (addressRef.current?.value ?? address).trim();
+    await submitValue(value, options);
+  }
+
+  /**
+   * The one submission path for Enter and paste-and-go. The field keeps the
+   * submitted value while the page loads; navigation snapshots replace it once
+   * the commit reports the real URL.
+   */
+  async function submitValue(
+    raw: string,
+    options: { newTab?: boolean; forceUrl?: boolean } = {}
+  ): Promise<void> {
+    const value = raw.trim();
     if (!value) return;
-    setSuggestions([]);
-    setSelectedSuggestion(-1);
-    inlineValue.current = null;
-    void api.omniboxClose().catch(() => undefined);
+    closeOmnibox();
+    setAddress(elideUrl(value));
     try {
       const result = (await api.navigate(value, options)) as {
         ok?: boolean;
@@ -662,6 +875,13 @@ export function Shell() {
       showError(errorText(error));
     }
   }
+
+  const pasteAndGoRef = useRef<(text: string) => void>(() => undefined);
+  pasteAndGoRef.current = (text: string) => {
+    void submitValue(text);
+  };
+
+  useEffect(() => api.onOmniboxPasteAndGo((text) => pasteAndGoRef.current(text)), []);
 
   function onAddressKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
     if (event.nativeEvent.isComposing) return;
@@ -771,6 +991,42 @@ export function Shell() {
     }
   }
 
+  async function revokeSiteDecision(origin: string, permission: string): Promise<void> {
+    setSiteBusy(`${origin}|${permission}`);
+    try {
+      const result = await api.permissionDecisionsRevoke(origin, permission);
+      if (!result?.ok) {
+        showError(result?.error || t('settings.sitePermissionRevokeFailed'));
+        return;
+      }
+      setSiteDecisions((result.decisions ?? []).filter((entry) => entry.origin === origin));
+    } catch (error) {
+      showError(errorText(error));
+    } finally {
+      setSiteBusy(null);
+    }
+  }
+
+  async function resetSiteDecisions(): Promise<void> {
+    if (!siteOrigin) return;
+    const targets = siteDecisions.slice();
+    setSiteBusy('reset');
+    try {
+      for (const decision of targets) {
+        const result = await api.permissionDecisionsRevoke(siteOrigin, decision.permission);
+        if (!result?.ok) {
+          showError(result?.error || t('settings.sitePermissionClearFailed'));
+          return;
+        }
+      }
+      setSiteDecisions([]);
+    } catch (error) {
+      showError(errorText(error));
+    } finally {
+      setSiteBusy(null);
+    }
+  }
+
   function changeZoom(delta: number) {
     api
       .zoomSet(delta)
@@ -788,6 +1044,60 @@ export function Shell() {
       })
       .catch((err) => showError(errorText(err)));
   }
+
+  function buildToolsMenuSnapshot(): ToolsMenuSnapshot | null {
+    const button = document.getElementById('more');
+    if (!button) return null;
+    const rect = button.getBoundingClientRect();
+    return {
+      anchor: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      items: [
+        { key: 'find', icon: 'search', label: t('shell.findPlaceholder'), shortcut: '\u2318F' },
+        {
+          key: 'zoom-out',
+          icon: 'zoom-out',
+          label: t('shell.menuZoomOut'),
+          shortcut: '\u2318\u2212',
+          dividerBefore: true,
+        },
+        { key: 'zoom-in', icon: 'zoom-in', label: t('shell.menuZoomIn'), shortcut: '\u2318+' },
+        {
+          key: 'zoom-reset',
+          icon: 'reset',
+          label: t('shell.menuZoomReset', { percent: zoom ? zoom.percent : 100 }),
+          shortcut: '\u23180',
+        },
+      ],
+    };
+  }
+
+  function pushToolsMenuSnapshot(): void {
+    const snapshot = buildToolsMenuSnapshot();
+    if (!snapshot) return;
+    api.toolsMenuState({ open: true, snapshot }).catch((err) => showError(errorText(err)));
+  }
+
+  function openToolsMenu(): void {
+    onPopoverOpenChange('tools', true);
+    pushToolsMenuSnapshot();
+  }
+
+  function closeToolsMenu(): void {
+    onPopoverOpenChange('tools', false);
+    api.toolsMenuState({ open: false }).catch((err) => showError(errorText(err)));
+  }
+
+  const toolsMenuActionRef = useRef<(action: ToolsMenuAction) => void>(() => {});
+  toolsMenuActionRef.current = (action) => {
+    if (openPopoverRef.current === 'tools') void setChromePopover(null);
+    if (action.type === 'close') return;
+    if (action.key === 'find') openFindBar();
+    else if (action.key === 'zoom-out') changeZoom(-0.5);
+    else if (action.key === 'zoom-reset') resetZoom();
+    else if (action.key === 'zoom-in') changeZoom(0.5);
+  };
+
+  useEffect(() => api.onToolsMenuAction((action) => toolsMenuActionRef.current(action)), []);
 
   const modal = confirm
     ? {
@@ -866,9 +1176,94 @@ export function Shell() {
               )}
             </button>
           </div>
-          <div
-            className={permissionBadgeCount > 0 ? 'address-field has-permission' : 'address-field'}
-          >
+          <div className={addressFieldClass}>
+            <span
+              ref={loadBarRef}
+              className={['address-progress', `is-${loadBar.phase}`].filter(Boolean).join(' ')}
+              aria-hidden="true"
+            />
+            {siteState.visible && (
+              <Popover
+                open={openPopover === 'site'}
+                onOpenChange={(open) => onPopoverOpenChange('site', open)}
+                trigger={['click']}
+                placement="bottomLeft"
+                content={
+                  <div className="site-info">
+                    <div className="site-info-header">
+                      <span className="site-info-origin">{siteOrigin}</span>
+                      <span
+                        className={
+                          siteState.insecure
+                            ? 'site-info-security is-insecure'
+                            : 'site-info-security'
+                        }
+                      >
+                        {siteState.insecure
+                          ? t('shell.siteInfoInsecure')
+                          : t('shell.siteInfoSecure')}
+                      </span>
+                    </div>
+                    {siteLoadedOrigin === siteOrigin && siteDecisions.length === 0 && (
+                      <p className="site-info-empty">{t('shell.siteInfoEmpty')}</p>
+                    )}
+                    {siteDecisions.length > 0 && (
+                      <ul className="site-info-list">
+                        {siteDecisions.map((decision) => (
+                          <li key={`${decision.origin}|${decision.permission}`}>
+                            <span className="site-info-permission">{decision.permission}</span>
+                            <span className="site-info-decision">
+                              {decision.allowed
+                                ? t('settings.sitePermissionAllow')
+                                : t('settings.sitePermissionDeny')}
+                            </span>
+                            <button
+                              type="button"
+                              className="site-info-revoke"
+                              disabled={siteBusy !== null}
+                              onClick={() =>
+                                void revokeSiteDecision(decision.origin, decision.permission)
+                              }
+                            >
+                              {t('settings.sitePermissionRevoke')}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {siteDecisions.length > 0 && (
+                      <button
+                        type="button"
+                        className="site-info-reset"
+                        disabled={siteBusy !== null}
+                        onClick={() => void resetSiteDecisions()}
+                      >
+                        {t('shell.siteInfoReset')}
+                      </button>
+                    )}
+                  </div>
+                }
+              >
+                <button
+                  id="site-chip"
+                  type="button"
+                  className={siteState.insecure ? 'site-chip is-insecure' : 'site-chip'}
+                  title={siteState.insecure ? t('shell.tabInsecure') : t('shell.siteChipSecure')}
+                  aria-label={
+                    siteState.insecure ? t('shell.siteChipInsecure') : t('shell.siteChipSecure')
+                  }
+                >
+                  {siteState.insecure ? (
+                    <>
+                      <WarningOutlined aria-hidden="true" />
+                      <span className="site-chip-label">{t('shell.siteChipInsecure')}</span>
+                    </>
+                  ) : (
+                    <LockOutlined aria-hidden="true" />
+                  )}
+                </button>
+              </Popover>
+            )}
             <input
               id="address"
               ref={addressRef}
@@ -890,10 +1285,56 @@ export function Shell() {
                 inlineSuppressed.current = false;
                 runOmniboxQuery(event.currentTarget.value);
               }}
+              onMouseDown={() => {
+                if (document.activeElement !== addressRef.current) return;
+                if (!ensureAddressSession()) return;
+                const value = addressRef.current?.value ?? '';
+                typedPrefix.current = value;
+                runOmniboxQuery(value, true);
+              }}
               onFocus={onAddressFocus}
               onBlur={onAddressBlur}
               onKeyDown={onAddressKeyDown}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                const input = addressRef.current;
+                if (input && document.activeElement !== input) input.focus();
+                void api
+                  .omniboxContextMenu({ x: event.clientX, y: event.clientY })
+                  .catch((error) => showError(errorText(error)));
+              }}
             />
+            {zoomChip.visible && (
+              <Popover
+                open={openPopover === 'zoom'}
+                onOpenChange={(open) => onPopoverOpenChange('zoom', open)}
+                trigger={['click']}
+                placement="bottomRight"
+                content={
+                  <div className="zoom-popover">
+                    <button type="button" onClick={() => changeZoom(-0.5)}>
+                      {t('shell.menuZoomOut')}
+                    </button>
+                    <button type="button" onClick={() => resetZoom()}>
+                      {t('shell.menuZoomReset', { percent: zoom?.percent ?? 100 })}
+                    </button>
+                    <button type="button" onClick={() => changeZoom(0.5)}>
+                      {t('shell.menuZoomIn')}
+                    </button>
+                  </div>
+                }
+              >
+                <button
+                  id="zoom-chip"
+                  type="button"
+                  className="zoom-chip"
+                  title={t('shell.zoomChipAria', { percent: zoom?.percent ?? 100 })}
+                  aria-label={t('shell.zoomChipAria', { percent: zoom?.percent ?? 100 })}
+                >
+                  {zoomChip.label}
+                </button>
+              </Popover>
+            )}
             {permissionBadgeCount > 0 && (
               <button
                 id="permission-badge"
@@ -972,74 +1413,23 @@ export function Shell() {
                 onClick={() => void togglePanel('capture')}
               >
                 <span className="capture-dot" aria-hidden="true" />
+                {captureRipples.map((id) => (
+                  <span className="capture-ripple" key={id} aria-hidden="true" />
+                ))}
               </button>
             </div>
           )}
-          <Dropdown
-            trigger={['click']}
-            placement="bottomRight"
-            open={toolsOpen}
-            onOpenChange={onToolsOpenChange}
-            menu={{
-              items: [
-                {
-                  key: 'find',
-                  icon: <SearchOutlined aria-hidden="true" />,
-                  label: (
-                    <span className="menu-item-label">
-                      {t('shell.findPlaceholder')}
-                      <span className="menu-shortcut">⌘F</span>
-                    </span>
-                  ),
-                },
-                { type: 'divider' },
-                {
-                  key: 'zoom-out',
-                  icon: <ZoomOutOutlined aria-hidden="true" />,
-                  label: (
-                    <span className="menu-item-label">
-                      {t('shell.menuZoomOut')}
-                      <span className="menu-shortcut">⌘−</span>
-                    </span>
-                  ),
-                },
-                {
-                  key: 'zoom-reset',
-                  label: (
-                    <span className="menu-item-label">
-                      {t('shell.menuZoomReset', { percent: zoom ? zoom.percent : 100 })}
-                      <span className="menu-shortcut">⌘0</span>
-                    </span>
-                  ),
-                },
-                {
-                  key: 'zoom-in',
-                  icon: <ZoomInOutlined aria-hidden="true" />,
-                  label: (
-                    <span className="menu-item-label">
-                      {t('shell.menuZoomIn')}
-                      <span className="menu-shortcut">⌘+</span>
-                    </span>
-                  ),
-                },
-              ],
-              onClick: ({ key }) => {
-                if (key === 'find') openFindBar();
-                else if (key === 'zoom-out') changeZoom(-0.5);
-                else if (key === 'zoom-reset') resetZoom();
-                else if (key === 'zoom-in') changeZoom(0.5);
-              },
-            }}
+          <button
+            id="more"
+            type="button"
+            title={t('shell.moreTools')}
+            aria-label={t('shell.moreTools')}
+            aria-haspopup="menu"
+            aria-expanded={openPopover === 'tools'}
+            onClick={() => (openPopover === 'tools' ? closeToolsMenu() : openToolsMenu())}
           >
-            <button
-              id="more"
-              type="button"
-              title={t('shell.moreTools')}
-              aria-label={t('shell.moreTools')}
-            >
-              <MoreOutlined aria-hidden="true" />
-            </button>
-          </Dropdown>
+            <MoreOutlined aria-hidden="true" />
+          </button>
         </div>
       </header>
 

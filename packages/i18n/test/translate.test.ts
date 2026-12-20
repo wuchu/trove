@@ -20,6 +20,11 @@ describe('translate', () => {
     expect(interpolate('{count} 个文件', { count: 3 })).toBe('3 个文件');
   });
 
+  it('falls back to the key when a catalog has not caught up', () => {
+    expect(translate('zh-CN', 'shell.missingKey' as never)).toBe('shell.missingKey');
+    expect(translate('en', 'shell.missingKey' as never, { count: 1 })).toBe('shell.missingKey');
+  });
+
   it('leaves unsupplied placeholders literal', () => {
     expect(interpolate('{count} 个文件')).toBe('{count} 个文件');
     expect(interpolate('{a} / {b}', { a: 'x' })).toBe('x / {b}');

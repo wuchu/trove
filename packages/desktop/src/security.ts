@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { WebContentsView, WebPreferences } from 'electron';
 import { installSessionPermissionHandlers, type PermissionQueue } from './permissions';
 import { normalizeNavigationUrl } from './ipc/contract';
@@ -12,6 +13,10 @@ export function contentWebPreferences(partition = 'persist:web'): WebPreferences
     nodeIntegration: false,
     webviewTag: false,
     backgroundThrottling: false,
+    preload: path.join(__dirname, 'content-preload.js'),
+    // Loads the credential preload in subframes (iframe login forms). Sandbox
+    // mode keeps Node out of every frame; IPC stays limited to the preload.
+    nodeIntegrationInSubFrames: true,
   };
 }
 

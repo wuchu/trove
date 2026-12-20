@@ -10,6 +10,10 @@ import { buildBackendSpawnEnv } from './env';
 import type { BackendClientState, BackendEvent, BackendInfo, BackendState } from './types';
 
 const MAX_RESTART_ATTEMPTS = 3;
+const HEALTH_POLL_INTERVAL_MS = 5_000;
+const HEALTH_FAILURE_THRESHOLD = 2;
+const KILL_WAIT_TIMEOUT_MS = 3_000;
+const AWAITING_MANUAL_RESTART_ERROR = 'backend responsive, awaiting manual restart';
 
 interface BackendManagerOptions {
   wsPort: number;
@@ -17,6 +21,7 @@ interface BackendManagerOptions {
   profile: DataProfile;
   dataHomePath: string;
   allowRealData?: boolean;
+  healthIntervalMs?: number;
   onState?: (state: BackendState) => void;
   onEvent?: (event: BackendEvent) => void;
 }
@@ -29,6 +34,7 @@ export class BackendManager {
   private readonly profile: DataProfile;
   private readonly dataHomePath: string;
   private readonly allowRealData: boolean;
+  private readonly healthIntervalMs: number;
   private readonly onState?: (state: BackendState) => void;
   private readonly onEvent?: (event: BackendEvent) => void;
 
@@ -37,6 +43,8 @@ export class BackendManager {
   private stopped = true;
   private restartAttempts = 0;
   private terminal = false;
+  private replacing = false;
+  private healthFailures = 0;
   private restartTimer: NodeJS.Timeout | null = null;
   private healthTimer: NodeJS.Timeout | null = null;
   private logBuffers: Record<'out' | 'err', string> = { out: '', err: '' };
@@ -47,6 +55,7 @@ export class BackendManager {
     this.profile = options.profile;
     this.dataHomePath = options.dataHomePath;
     this.allowRealData = options.allowRealData ?? false;
+    this.healthIntervalMs = options.healthIntervalMs ?? HEALTH_POLL_INTERVAL_MS;
     this.onState = options.onState;
     this.onEvent = options.onEvent;
 
@@ -84,7 +93,8 @@ export class BackendManager {
     if (!this.stopped) return;
     this.stopped = false;
     this.terminal = false;
-    this.spawn();
+    this.healthFailures = 0;
+    void this.runReplacement();
     this.client.connect();
     this.startHealthPolling();
   }
@@ -95,35 +105,88 @@ export class BackendManager {
     this.client.disconnect();
 
     const child = this.child;
-    this.child = null;
     if (child) {
-      child.kill();
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => resolve(), 3_000);
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      await this.killAndWait(child);
+      if (this.child === child) this.child = null;
     }
 
     this.flushLogs();
     this.updateState({ status: 'stopped', pid: undefined, error: undefined });
   }
 
+  /**
+   * Manual or banner restart. Concurrent clicks are no-ops while a
+   * replacement is in flight (D4); the caller still observes the current
+   * state via `getState()`.
+   */
   async restart(): Promise<void> {
     this.restartAttempts = 0;
     this.terminal = false;
-    const child = this.child;
-    this.child = null;
-    if (child) {
-      child.kill();
-      await delay(300);
+    this.healthFailures = 0;
+    if (this.replacing) return;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
     }
-    if (!this.stopped) {
+    await this.runReplacement();
+  }
+
+  /**
+   * The single path that may produce a new backend child (D4): terminate the
+   * tracked child and wait for its exit (D5), refuse to spawn while an
+   * untracked process still answers the health port (D3), then fork. All
+   * awaits re-check `stopped` so shutdown mid-replacement never spawns.
+   */
+  private async runReplacement(): Promise<void> {
+    if (this.stopped || this.terminal || this.replacing) return;
+    this.replacing = true;
+    try {
+      const old = this.child;
+      if (old) {
+        const exited = await this.killAndWait(old);
+        if (!exited) return;
+        if (this.stopped || this.terminal) return;
+      }
+      if (await this.staleListenerAlive()) {
+        this.updateState({
+          status: 'unavailable',
+          pid: undefined,
+          error: `stale backend listener on port ${this.httpPort}`,
+        });
+        return;
+      }
       this.spawn();
       this.client.connect();
+    } finally {
+      this.replacing = false;
     }
+  }
+
+  /** Kills the child and resolves true once it exits; false after the bound. */
+  private killAndWait(child: UtilityProcess): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (exited: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(exited);
+      };
+      const timer = setTimeout(() => finish(false), KILL_WAIT_TIMEOUT_MS);
+      child.once('exit', () => finish(true));
+      child.kill();
+    });
+  }
+
+  /**
+   * True when something other than the tracked child answers the backend
+   * health endpoint — an orphaned listener from a lost child reference. A
+   * connect failure means the port is free and is not treated as stale.
+   */
+  private async staleListenerAlive(): Promise<boolean> {
+    if (this.child) return false;
+    const health = await this.client.health();
+    return health.ok;
   }
 
   private spawn(): void {
@@ -155,14 +218,16 @@ export class BackendManager {
       this.child = child;
       child.stdout?.on('data', (chunk: Buffer) => this.log('out', chunk));
       child.stderr?.on('data', (chunk: Buffer) => this.log('err', chunk));
-      child.once('exit', (code) => this.handleExit(code));
+      // D5: the child reference is only ever dropped in its own exit handler.
+      child.once('exit', (code) => this.handleExit(code, child));
     } catch (error) {
       this.updateState({ status: 'unavailable', error: String(error) });
       this.scheduleRestart();
     }
   }
 
-  private handleExit(code: number): void {
+  private handleExit(code: number, source: UtilityProcess): void {
+    if (this.child !== source) return;
     this.child = null;
     this.flushLogs();
     if (this.stopped) return;
@@ -171,7 +236,8 @@ export class BackendManager {
       pid: undefined,
       error: `backend exited (${code})`,
     });
-    this.scheduleRestart();
+    // While `runReplacement` is driving the kill, it owns the next spawn.
+    if (!this.replacing) this.scheduleRestart();
   }
 
   private scheduleRestart(): void {
@@ -179,7 +245,10 @@ export class BackendManager {
     if (this.restartAttempts >= MAX_RESTART_ATTEMPTS) {
       this.updateState({
         status: 'unavailable',
-        error: 'backend restart limit reached',
+        error:
+          this.state.status === 'unavailable'
+            ? (this.state.error ?? 'backend restart limit reached')
+            : 'backend restart limit reached',
       });
       return;
     }
@@ -190,15 +259,25 @@ export class BackendManager {
 
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      if (this.stopped) return;
-      this.spawn();
-      this.client.connect();
+      void this.runReplacement();
     }, delayMs);
   }
 
   private handleClientState(state: BackendClientState): void {
     if (state === 'connected') {
+      if (!this.child && !this.terminal) {
+        // A socket answered that we did not spawn — the orphan listener the
+        // health probe guards against. Never report it as our backend.
+        this.client.disconnect();
+        this.updateState({
+          status: 'unavailable',
+          pid: undefined,
+          error: `stale backend listener on port ${this.httpPort}`,
+        });
+        return;
+      }
       this.restartAttempts = 0;
+      this.healthFailures = 0;
       this.updateState({
         status: 'running',
         pid: this.child?.pid,
@@ -238,15 +317,49 @@ export class BackendManager {
     if (this.healthTimer) return;
     this.healthTimer = setInterval(() => {
       if (this.stopped) return;
-      void this.client.health().then((health) => {
-        if (!health.ok && this.state.status === 'running') {
-          this.updateState({
-            status: 'unavailable',
-            error: 'backend health check failed',
-          });
+      void this.client.health().then((health) => this.handleHealth(health.ok));
+    }, this.healthIntervalMs);
+  }
+
+  /**
+   * D1/D2: the poll is supervised in both directions. While `running`,
+   * consecutive failures (debounced against single blips) enter the bounded
+   * restart flow. While degraded with a live child, a healthy response is
+   * the recovery signal; with the budget exhausted, a healthy response
+   * makes the manual-restart action meaningful.
+   */
+  private handleHealth(ok: boolean): void {
+    if (this.stopped || this.replacing) return;
+
+    if (ok) {
+      this.healthFailures = 0;
+      if (this.state.status === 'running') return;
+      if (this.child) {
+        // Child tracked and answering: restore running even if the socket
+        // survived the blip and will not re-emit a connected event.
+        if (this.client.isConnected()) {
+          this.handleClientState('connected');
+        } else {
+          this.client.connect();
         }
-      });
-    }, 5_000);
+      } else if (this.restartAttempts >= MAX_RESTART_ATTEMPTS || this.terminal) {
+        this.updateState({
+          status: 'unavailable',
+          error: AWAITING_MANUAL_RESTART_ERROR,
+        });
+      }
+      return;
+    }
+
+    if (this.state.status !== 'running') return;
+    this.healthFailures += 1;
+    if (this.healthFailures < HEALTH_FAILURE_THRESHOLD) return;
+    this.healthFailures = 0;
+    this.updateState({
+      status: 'unavailable',
+      error: 'backend health check failed',
+    });
+    this.scheduleRestart();
   }
 
   private clearTimers(): void {
@@ -293,8 +406,4 @@ export class BackendManager {
     this.state = { ...this.state, ...patch };
     this.onState?.({ ...this.state });
   }
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

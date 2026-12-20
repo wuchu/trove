@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CAPTURE_CONTENT_MIN_WIDTH,
+  CAPTURE_MAX_WIDTH,
+  CAPTURE_MIN_WIDTH,
   CAPTURE_WIDTH,
   CHAT_DOCK_WIDTH,
   TITLEBAR_HEIGHT,
@@ -9,6 +12,9 @@ import {
   computeLayout,
   computeOmniboxOverlayRect,
   computePermissionBubbleRect,
+  computeToolsMenuRect,
+  toolsMenuContentHeight,
+  normalizeCapturePanelWidth,
   resolveChatDock,
   OMNIBOX_MAX_ROWS,
   OMNIBOX_PANEL_PADDING,
@@ -66,7 +72,74 @@ describe('computeLayout', () => {
 
     expect(result.content.width).toBe(1280 - CHAT_DOCK_WIDTH - CAPTURE_WIDTH);
     expect(result.content.height).toBe(860 - TOOLBAR_HEIGHT);
-    expect(result.backdrop.width).toBe(1280 - CHAT_DOCK_WIDTH);
+    expect(result.backdrop.width).toBe(1280 - CHAT_DOCK_WIDTH - CAPTURE_WIDTH);
+    expect(result.captureRect).toEqual({
+      x: 1280 - CHAT_DOCK_WIDTH - CAPTURE_WIDTH,
+      y: TOOLBAR_HEIGHT,
+      width: CAPTURE_WIDTH,
+      height: 860 - TOOLBAR_HEIGHT,
+    });
+  });
+
+  it('honors a persisted preferred capture width', () => {
+    const result = computeLayout(
+      { width: 1280, height: 860 },
+      { chatDock: 'off', captureOpen: true, captureWidth: 420 }
+    );
+
+    expect(result.captureRect?.width).toBe(420);
+    expect(result.content.width).toBe(1280 - 420);
+    expect(result.backdrop.width).toBe(1280 - 420);
+  });
+
+  it('clamps the capture width to the minimum', () => {
+    const result = computeLayout(
+      { width: 1280, height: 860 },
+      { chatDock: 'off', captureOpen: true, captureWidth: 120 }
+    );
+
+    expect(result.captureRect?.width).toBe(CAPTURE_MIN_WIDTH);
+  });
+
+  it('clamps the capture width to the maximum', () => {
+    const result = computeLayout(
+      { width: 1600, height: 860 },
+      { chatDock: 'off', captureOpen: true, captureWidth: 1200 }
+    );
+
+    expect(result.captureRect?.width).toBe(CAPTURE_MAX_WIDTH);
+  });
+
+  it('keeps the page content floor while leaving room for both', () => {
+    const result = computeLayout(
+      { width: 900, height: 860 },
+      { chatDock: 'docked', captureOpen: true, captureWidth: 420 }
+    );
+
+    // 900 - 400 chat leaves 500; the panel takes its 280 minimum so the page keeps 220.
+    expect(result.captureRect?.width).toBe(CAPTURE_MIN_WIDTH);
+    expect(result.content.width).toBe(900 - CHAT_DOCK_WIDTH - CAPTURE_MIN_WIDTH);
+  });
+
+  it('stops growing the capture panel before the page loses its floor', () => {
+    const result = computeLayout(
+      { width: 1100, height: 860 },
+      { chatDock: 'off', captureOpen: true, captureWidth: 700 }
+    );
+
+    expect(result.captureRect?.width).toBe(1100 - CAPTURE_CONTENT_MIN_WIDTH);
+    expect(result.content.width).toBe(CAPTURE_CONTENT_MIN_WIDTH);
+  });
+
+  it('sheds the page before shrinking the panel below its minimum', () => {
+    const result = computeLayout(
+      { width: 620, height: 860 },
+      { chatDock: 'docked', captureOpen: true }
+    );
+
+    // 620 - 400 chat leaves 220, below the 280 floor: the panel takes the remainder.
+    expect(result.captureRect?.width).toBe(220);
+    expect(result.content.width).toBe(0);
   });
 
   it('ignores the capture panel on internal page tabs', () => {
@@ -173,6 +246,36 @@ describe('computeCapturePanel', () => {
       height: 860 - TOOLBAR_HEIGHT,
     });
   });
+
+  it('matches the layout capture rectangle', () => {
+    const size = { width: 1280, height: 860 };
+    const options = { chatDock: 'docked' as const, captureOpen: true, captureWidth: 360 };
+
+    expect(computeCapturePanel(size, options)).toEqual(computeLayout(size, options).captureRect);
+  });
+
+  it('uses the persisted preferred width', () => {
+    const result = computeCapturePanel(
+      { width: 1280, height: 860 },
+      { chatDock: 'off', captureOpen: true, captureWidth: 400 }
+    );
+
+    expect(result?.width).toBe(400);
+  });
+});
+
+describe('normalizeCapturePanelWidth', () => {
+  it('defaults invalid values to the standard width', () => {
+    expect(normalizeCapturePanelWidth(undefined)).toBe(CAPTURE_WIDTH);
+    expect(normalizeCapturePanelWidth('wide')).toBe(CAPTURE_WIDTH);
+    expect(normalizeCapturePanelWidth(Number.NaN)).toBe(CAPTURE_WIDTH);
+  });
+
+  it('clamps and rounds to the preferred-width bounds', () => {
+    expect(normalizeCapturePanelWidth(120)).toBe(CAPTURE_MIN_WIDTH);
+    expect(normalizeCapturePanelWidth(400.6)).toBe(401);
+    expect(normalizeCapturePanelWidth(5000)).toBe(CAPTURE_MAX_WIDTH);
+  });
 });
 
 describe('resolveChatDock', () => {
@@ -278,5 +381,41 @@ describe('computePermissionBubbleRect', () => {
       height: 860,
     });
     expect(rect.height).toBe(20);
+  });
+});
+
+describe('computeToolsMenuRect', () => {
+  const items = [
+    { key: 'find' },
+    { key: 'zoom-out', dividerBefore: true },
+    { key: 'rotate', dividerBefore: true },
+  ];
+
+  it('hangs from the button right edge below it', () => {
+    const rect = computeToolsMenuRect({ x: 1823, y: 54, width: 32, height: 32 }, items, {
+      width: 1920,
+      height: 1080,
+    });
+    expect(rect.x).toBe(1823 + 32 - 240);
+    expect(rect.y).toBe(54 + 32 + 4);
+    expect(rect.width).toBe(240);
+    expect(rect.height).toBe(toolsMenuContentHeight(items));
+  });
+
+  it('clamps to the left window edge', () => {
+    const rect = computeToolsMenuRect({ x: 10, y: 54, width: 32, height: 32 }, items, {
+      width: 300,
+      height: 1080,
+    });
+    expect(rect.x).toBe(0);
+    expect(rect.width).toBe(240);
+  });
+
+  it('clamps height when the menu would run past the bottom', () => {
+    const rect = computeToolsMenuRect({ x: 100, y: 1060, width: 32, height: 32 }, items, {
+      width: 1920,
+      height: 1080,
+    });
+    expect(rect.height).toBe(Math.max(0, 1080 - (1060 + 32 + 4)));
   });
 });

@@ -24,10 +24,11 @@ export interface ThemePalette {
   Info: string;
   TextLightSolid: string;
   GlassChromeTint: string;
-  GlassChatTint: string;
   GlassAddressTint: string;
   GlassEdge: string;
-  GlassHighlight: string;
+  ChromeBandSurface: string;
+  ChromeBandInk: string;
+  TabRestSurface: string;
   fontSize: number;
   controlHeight: number;
   borderRadius: number;
@@ -55,11 +56,12 @@ export const lightTheme: ThemePalette = {
   Link: '#2C84DC',
   Info: '#2C84DC',
   TextLightSolid: '#FFFFFF',
-  GlassChromeTint: '#EFEFEE66',
-  GlassChatTint: '#EFEFEEB8',
+  GlassChromeTint: '#E3E2DD99',
   GlassAddressTint: '#FFFFFF8C',
   GlassEdge: '#FFFFFFCC',
-  GlassHighlight: '#FFFFFF66',
+  ChromeBandSurface: '#00000033',
+  ChromeBandInk: '#FFFFFF',
+  TabRestSurface: '#8080801A',
   fontSize: 14,
   controlHeight: 32,
   borderRadius: 8,
@@ -84,11 +86,12 @@ export const darkTheme: ThemePalette = {
   Link: '#E9C7AA',
   Info: '#7FB4E8',
   TextLightSolid: '#1F1F1F',
-  GlassChromeTint: '#000000A6',
-  GlassChatTint: '#1F1F1FB8',
+  GlassChromeTint: '#00000080',
   GlassAddressTint: '#2E2E2E99',
   GlassEdge: '#FFFFFF33',
-  GlassHighlight: '#FFFFFF1A',
+  ChromeBandSurface: '#0000004D',
+  ChromeBandInk: '#FFFFFF',
+  TabRestSurface: '#80808026',
   fontSize: 14,
   controlHeight: 32,
   borderRadius: 8,
@@ -123,10 +126,11 @@ export const CSS_VAR_MAP = {
   '--primary': 'colorPrimary',
   '--text-on-primary': 'TextLightSolid',
   '--glass-chrome-tint': 'GlassChromeTint',
-  '--glass-chat-tint': 'GlassChatTint',
   '--glass-address-tint': 'GlassAddressTint',
   '--glass-edge': 'GlassEdge',
-  '--glass-highlight': 'GlassHighlight',
+  '--chrome-band-surface': 'ChromeBandSurface',
+  '--chrome-band-ink': 'ChromeBandInk',
+  '--tab-rest-surface': 'TabRestSurface',
 } satisfies Record<string, PaletteColorKey>;
 
 export type CssVarName = keyof typeof CSS_VAR_MAP;

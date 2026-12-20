@@ -34,7 +34,9 @@ export function interpolate(template: string, params?: MessageParams): string {
  */
 export function translate(locale: Locale, key: MessageKey, params?: MessageParams): string {
   const active = normalizeLocale(locale);
-  const template = catalogs[active][key] ?? catalogs[SOURCE_LOCALE][key];
+  // A stale dev prebundle can lag behind newly added keys; fall back to the key
+  // itself instead of letting interpolation crash the whole renderer.
+  const template = catalogs[active][key] ?? catalogs[SOURCE_LOCALE][key] ?? key;
   return interpolate(template, params);
 }
 

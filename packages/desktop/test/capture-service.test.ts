@@ -38,75 +38,162 @@ function manager(sink: CaptureSink = { save: vi.fn() }): CaptureManager {
   });
 }
 
-describe('CaptureManager video mode precedence', () => {
-  it('derives the mode from the page host when no session override exists', async () => {
+describe('CaptureManager per-domain video settings', () => {
+  it('applies a configured domain mode and gap fill to the session', async () => {
     const capture = manager();
-    capture.setVideoModeDefaults('off', { 'example.com': 'buffer-only' });
+    capture.setVideoCaptureByHost({
+      'example.com': { mode: 'buffer-only', fillGaps: true },
+    });
     await capture.start('tab-a', fakeTarget('https://example.com/watch'), 'page');
-    expect(capture.getSnapshot('tab-a')?.videoMode).toBe('buffer-only');
+    const snapshot = capture.getSnapshot('tab-a');
+    expect(snapshot?.videoMode).toBe('buffer-only');
+    expect(snapshot?.gapFill).toBe(true);
     await capture.stop('tab-a');
   });
 
-  it('keeps an explicit panel choice over the host default for that session', async () => {
+  it('keeps video off for an unconfigured host', async () => {
     const capture = manager();
-    capture.setVideoModeDefaults('off', { 'example.com': 'buffer-only' });
-    capture.setVideoMode('tab-a', 're-download');
-    await capture.start('tab-a', fakeTarget('https://example.com/watch'), 'page');
-    expect(capture.getSnapshot('tab-a')?.videoMode).toBe('re-download');
+    capture.setVideoCaptureByHost({
+      'example.com': { mode: 'buffer-only', fillGaps: true },
+    });
+    await capture.start('tab-a', fakeTarget('https://other.test/watch'), 'page');
+    const snapshot = capture.getSnapshot('tab-a');
+    expect(snapshot?.videoMode).toBe('off');
+    expect(snapshot?.gapFill).toBe(false);
     await capture.stop('tab-a');
   });
 
-  it('re-derives host defaults after the explicit session ends', async () => {
+  it('resolves gap fill per domain for concurrent sessions', async () => {
     const capture = manager();
-    capture.setVideoModeDefaults('off', { 'example.com': 'buffer-only' });
-    capture.setVideoMode('tab-a', 're-download');
-    await capture.start('tab-a', fakeTarget('https://example.com/watch'), 'page');
-    await capture.stop('tab-a');
-    await capture.start('tab-a', fakeTarget('https://example.com/watch'), 'page');
-    expect(capture.getSnapshot('tab-a')?.videoMode).toBe('buffer-only');
-    await capture.stop('tab-a');
-  });
-
-  it('keeps per-tab overrides isolated across concurrent sessions', async () => {
-    const capture = manager();
-    capture.setVideoModeDefaults('off', { 'example.com': 'buffer-only' });
-    capture.setVideoMode('tab-a', 're-download');
-    await capture.start('tab-a', fakeTarget('https://example.com/watch', 'view-a'), 'page');
-    await capture.start('tab-b', fakeTarget('https://example.com/watch', 'view-b'), 'page');
-    expect(capture.getSnapshot('tab-a')?.videoMode).toBe('re-download');
-    expect(capture.getSnapshot('tab-b')?.videoMode).toBe('buffer-only');
+    capture.setVideoCaptureByHost({
+      'a.test': { mode: 'buffer-only', fillGaps: true },
+      'b.test': { mode: 're-download', fillGaps: false },
+    });
+    await capture.start('tab-a', fakeTarget('https://a.test/watch', 'view-a'), 'page');
+    await capture.start('tab-b', fakeTarget('https://b.test/watch', 'view-b'), 'page');
+    expect(capture.getSnapshot('tab-a')?.gapFill).toBe(true);
+    expect(capture.getSnapshot('tab-b')?.gapFill).toBe(false);
+    expect(capture.getSnapshot('tab-b')?.videoMode).toBe('re-download');
     await capture.stopAll();
+  });
+
+  it('applies changed settings to the next session', async () => {
+    const capture = manager();
+    capture.setVideoCaptureByHost({ 'example.com': { mode: 'buffer-only', fillGaps: false } });
+    await capture.start('tab-a', fakeTarget('https://example.com/watch'), 'page');
+    await capture.stop('tab-a');
+    capture.setVideoCaptureByHost({ 'example.com': { mode: 're-download', fillGaps: true } });
+    await capture.start('tab-a', fakeTarget('https://example.com/watch'), 'page');
+    expect(capture.getSnapshot('tab-a')?.videoMode).toBe('re-download');
+    expect(capture.getSnapshot('tab-a')?.gapFill).toBe(true);
+    await capture.stop('tab-a');
   });
 });
 
-describe('CaptureManager shared configuration', () => {
-  it('applies the gap-fill default to active tabs without an override', async () => {
-    const capture = manager();
-    await capture.start('tab-a', fakeTarget('https://example.com/a', 'view-a'), 'page');
-    await capture.start('tab-b', fakeTarget('https://example.com/b', 'view-b'), 'page');
-    capture.setGapFillDefault(false);
-    expect(capture.getSnapshot('tab-a')?.gapFill).toBe(false);
-    expect(capture.getSnapshot('tab-b')?.gapFill).toBe(false);
-    await capture.stopAll();
+describe('CaptureManager pointer saves and activity feed', () => {
+  const dataUrl = 'data:image/png;base64,AAAA';
+
+  it('records a pointer save in the feed without starting a session', async () => {
+    const save = vi.fn(async ({ mimeType }: { mimeType: string }) => ({
+      hash: 'h1',
+      size: 3,
+      mimeType,
+      path: '/tmp/h1.png',
+      duplicate: false,
+    }));
+    const capture = manager({ save });
+    const result = await capture.savePointerSource(
+      'tab-a',
+      fakeTarget('https://example.com/page'),
+      {
+        id: 'pointer:1',
+        kind: 'img',
+        url: dataUrl,
+        pageUrl: 'https://example.com/page',
+      }
+    );
+
+    expect(result.saved).toBe(1);
+    const snapshot = capture.getSnapshot('tab-a');
+    expect(snapshot?.status).toBe('idle');
+    expect(snapshot?.activity).toHaveLength(1);
+    expect(snapshot?.activity[0]).toMatchObject({
+      status: 'saved',
+      sourceUrl: 'data:[redacted]',
+      hash: 'h1',
+      pageUrl: 'https://example.com/page',
+    });
+    expect(snapshot?.counters.saved).toBe(0);
+    expect(snapshot?.events).toHaveLength(0);
+    expect(snapshot?.recentItems).toHaveLength(0);
   });
 
-  it('keeps a per-tab gap-fill override when the default changes', async () => {
-    const capture = manager();
-    capture.setGapFill('tab-a', true);
-    await capture.start('tab-a', fakeTarget('https://example.com/a', 'view-a'), 'page');
-    await capture.start('tab-b', fakeTarget('https://example.com/b', 'view-b'), 'page');
-    capture.setGapFillDefault(false);
-    expect(capture.getSnapshot('tab-a')?.gapFill).toBe(true);
-    expect(capture.getSnapshot('tab-b')?.gapFill).toBe(false);
-    await capture.stopAll();
+  it('marks a duplicate pointer save as skipped with the duplicate reason', async () => {
+    const save = vi.fn(async ({ mimeType }: { mimeType: string }) => ({
+      hash: 'h1',
+      size: 3,
+      mimeType,
+      path: '/tmp/h1.png',
+      duplicate: true,
+    }));
+    const capture = manager({ save });
+    await capture.savePointerSource('tab-a', fakeTarget('https://example.com/page'), {
+      id: 'pointer:1',
+      kind: 'img',
+      url: dataUrl,
+      pageUrl: 'https://example.com/page',
+    });
+
+    expect(capture.getSnapshot('tab-a')?.activity[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'duplicate',
+      duplicate: true,
+    });
   });
 
-  it('applies changed global video defaults to active tabs without an override', async () => {
-    const capture = manager();
-    await capture.start('tab-a', fakeTarget('https://example.com/a', 'view-a'), 'page');
-    capture.setVideoModeDefaults('buffer-only', {});
-    expect(capture.getSnapshot('tab-a')?.videoMode).toBe('buffer-only');
-    await capture.stopAll();
+  it('marks a failed pointer save as failed', async () => {
+    const save = vi.fn(async () => {
+      throw new Error('disk full');
+    });
+    const capture = manager({ save });
+    await capture.savePointerSource('tab-a', fakeTarget('https://example.com/page'), {
+      id: 'pointer:1',
+      kind: 'img',
+      url: dataUrl,
+      pageUrl: 'https://example.com/page',
+    });
+
+    expect(capture.getSnapshot('tab-a')?.activity[0]).toMatchObject({ status: 'failed' });
+  });
+
+  it('keeps pointer-save feeds tab-scoped and clears them on dispose', async () => {
+    const save = vi.fn(async ({ mimeType }: { mimeType: string }) => ({
+      hash: `h-${Math.random()}`,
+      size: 3,
+      mimeType,
+      path: '/tmp/h.png',
+      duplicate: false,
+    }));
+    const capture = manager({ save });
+    await capture.savePointerSource('tab-a', fakeTarget('https://example.com/a'), {
+      id: 'pointer:a',
+      kind: 'img',
+      url: dataUrl,
+      pageUrl: 'https://example.com/a',
+    });
+    await capture.savePointerSource('tab-b', fakeTarget('https://example.com/b'), {
+      id: 'pointer:b',
+      kind: 'img',
+      url: dataUrl,
+      pageUrl: 'https://example.com/b',
+    });
+
+    expect(capture.getSnapshot('tab-a')?.activity).toHaveLength(1);
+    expect(capture.getSnapshot('tab-b')?.activity).toHaveLength(1);
+
+    await capture.dispose('tab-a');
+    expect(capture.getSnapshot('tab-a')).toBeNull();
+    expect(capture.getSnapshot('tab-b')?.activity).toHaveLength(1);
   });
 });
 

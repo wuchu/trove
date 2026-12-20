@@ -23,15 +23,20 @@ export const DEFAULT_TASK_CONCURRENCY = 1;
 
 export type VideoCaptureMode = 'buffer-only' | 're-download';
 
-export const DEFAULT_VIDEO_CAPTURE_MODE: VideoCaptureMode = 're-download';
-export const DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST: Record<string, VideoCaptureMode> = {
+export interface VideoCaptureHostConfig {
+  mode: VideoCaptureMode;
+  fillGaps: boolean;
+}
+
+/** Legacy defaults, kept only to recognize an untouched pre-change config. */
+export const LEGACY_DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST: Record<string, VideoCaptureMode> = {
   'douyin.com': 'buffer-only',
   'douyinvod.com': 'buffer-only',
   'v.douyin.com': 'buffer-only',
 };
 
 const VIDEO_CAPTURE_MODES = new Set<VideoCaptureMode>(['buffer-only', 're-download']);
-const MAX_VIDEO_CAPTURE_HOST_OVERRIDES = 100;
+const MAX_VIDEO_CAPTURE_HOSTS = 100;
 
 export interface AppConfig {
   language: string;
@@ -44,9 +49,7 @@ export interface AppConfig {
   captureVideos: boolean;
   maxVideoSize: number;
   enabledVideoTypes: string[];
-  videoCaptureMode: VideoCaptureMode;
-  videoCaptureModeByHost: Record<string, VideoCaptureMode>;
-  videoAssemblyFillGaps: boolean;
+  videoCaptureByHost: Record<string, VideoCaptureHostConfig>;
   mediaStoragePath: string;
 }
 
@@ -60,9 +63,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   captureVideos: true,
   maxVideoSize: DEFAULT_MAX_VIDEO_SIZE,
   enabledVideoTypes: [...DEFAULT_ENABLED_VIDEO_TYPES],
-  videoCaptureMode: DEFAULT_VIDEO_CAPTURE_MODE,
-  videoCaptureModeByHost: { ...DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST },
-  videoAssemblyFillGaps: true,
+  videoCaptureByHost: {},
   mediaStoragePath: '',
 };
 
@@ -81,6 +82,12 @@ export interface LegacySchedulingConfig {
   ollamaEndpoint?: string;
   visionModel?: string;
   ollamaMaxConcurrency?: number;
+  /** Removed global video capture fields, replaced by per-domain entries. */
+  videoCaptureMode?: VideoCaptureMode;
+  videoCaptureModeByHost?: Record<string, VideoCaptureMode>;
+  videoAssemblyFillGaps?: boolean;
+  /** Removed per-host portrait rotation map (replaced by the manual viewer). */
+  portraitRotateByHost?: Record<string, boolean>;
 }
 
 function normalizeConcurrency(value: unknown): number {
@@ -89,39 +96,65 @@ function normalizeConcurrency(value: unknown): number {
     : DEFAULT_TASK_CONCURRENCY;
 }
 
-function normalizeVideoCaptureMode(
-  value: unknown,
-  fallback: VideoCaptureMode = DEFAULT_VIDEO_CAPTURE_MODE
-): VideoCaptureMode {
-  return typeof value === 'string' && VIDEO_CAPTURE_MODES.has(value as VideoCaptureMode)
-    ? (value as VideoCaptureMode)
-    : fallback;
+function normalizeHost(rawHost: string): string {
+  return rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/^\*?\./, '');
 }
 
 /**
- * Normalize a host-suffix map. Invalid entries are dropped; a missing or
- * non-object value falls back to the built-in overrides.
+ * Normalize a per-domain map. Invalid entries are dropped; a missing or
+ * non-object value yields no domains, which means video capture stays off.
  */
-export function normalizeVideoCaptureModeByHost(value: unknown): Record<string, VideoCaptureMode> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { ...DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST };
-  }
+export function normalizeVideoCaptureByHost(
+  value: unknown
+): Record<string, VideoCaptureHostConfig> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 
-  const result: Record<string, VideoCaptureMode> = {};
-  for (const [rawHost, rawMode] of Object.entries(value as Record<string, unknown>)) {
-    if (Object.keys(result).length >= MAX_VIDEO_CAPTURE_HOST_OVERRIDES) break;
+  const result: Record<string, VideoCaptureHostConfig> = {};
+  for (const [rawHost, rawEntry] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.keys(result).length >= MAX_VIDEO_CAPTURE_HOSTS) break;
     if (typeof rawHost !== 'string') continue;
-    const host = rawHost
-      .trim()
-      .toLowerCase()
-      .replace(/^\*?\./, '');
+    const host = normalizeHost(rawHost);
+    if (!host || host.length > 253) continue;
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+    const entry = rawEntry as Record<string, unknown>;
+    if (
+      typeof entry.mode !== 'string' ||
+      !VIDEO_CAPTURE_MODES.has(entry.mode as VideoCaptureMode)
+    ) {
+      continue;
+    }
+    result[host] = { mode: entry.mode as VideoCaptureMode, fillGaps: entry.fillGaps === true };
+  }
+  return result;
+}
+
+function legacyHostsToEntries(
+  legacy: unknown,
+  fillGaps: boolean
+): Record<string, VideoCaptureHostConfig> {
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) return {};
+  const result: Record<string, VideoCaptureHostConfig> = {};
+  for (const [rawHost, rawMode] of Object.entries(legacy as Record<string, unknown>)) {
+    const host = normalizeHost(String(rawHost));
     if (!host || host.length > 253) continue;
     if (typeof rawMode !== 'string' || !VIDEO_CAPTURE_MODES.has(rawMode as VideoCaptureMode)) {
       continue;
     }
-    result[host] = rawMode as VideoCaptureMode;
+    result[host] = { mode: rawMode as VideoCaptureMode, fillGaps };
   }
   return result;
+}
+
+function isLegacyDefaultHostMap(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const entries = Object.entries(record);
+  const expected = Object.entries(LEGACY_DEFAULT_VIDEO_CAPTURE_MODE_BY_HOST);
+  if (entries.length !== expected.length) return false;
+  return expected.every(([host, mode]) => record[host] === mode);
 }
 
 /**
@@ -147,6 +180,16 @@ export function migrateLegacyScheduling<T extends Partial<AppConfig> & LegacySch
         : '';
     migrated.mediaStoragePath = legacyTarget;
   }
+  if (migrated.videoCaptureByHost === undefined) {
+    const legacyFill = migrated.videoAssemblyFillGaps !== false;
+    const untouchedDefaults =
+      legacyFill &&
+      (migrated.videoCaptureModeByHost === undefined ||
+        isLegacyDefaultHostMap(migrated.videoCaptureModeByHost));
+    migrated.videoCaptureByHost = untouchedDefaults
+      ? {}
+      : legacyHostsToEntries(migrated.videoCaptureModeByHost, legacyFill);
+  }
 
   delete migrated.classificationConcurrency;
   delete migrated.classificationPaused;
@@ -157,6 +200,10 @@ export function migrateLegacyScheduling<T extends Partial<AppConfig> & LegacySch
   delete migrated.ollamaEndpoint;
   delete migrated.visionModel;
   delete migrated.ollamaMaxConcurrency;
+  delete migrated.videoCaptureMode;
+  delete migrated.videoCaptureModeByHost;
+  delete migrated.videoAssemblyFillGaps;
+  delete migrated.portraitRotateByHost;
   return migrated;
 }
 
@@ -187,10 +234,7 @@ export function normalizeAppConfig(config: AppConfig): AppConfig {
     maxVideoSize,
     enabledVideoTypes:
       enabledVideoTypes.length > 0 ? enabledVideoTypes : [...DEFAULT_ENABLED_VIDEO_TYPES],
-    videoCaptureMode: normalizeVideoCaptureMode(config.videoCaptureMode),
-    videoCaptureModeByHost: normalizeVideoCaptureModeByHost(config.videoCaptureModeByHost),
-    videoAssemblyFillGaps:
-      typeof config.videoAssemblyFillGaps === 'boolean' ? config.videoAssemblyFillGaps : true,
+    videoCaptureByHost: normalizeVideoCaptureByHost(config.videoCaptureByHost),
     mediaStoragePath:
       typeof config.mediaStoragePath === 'string' ? config.mediaStoragePath.trim() : '',
   };

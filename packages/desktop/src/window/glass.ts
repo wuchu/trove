@@ -23,7 +23,7 @@ const GLASS_TINTS: Record<'light' | 'dark', string> = {
 const REGION_TINT_ALPHA = 0.1;
 
 const FALLBACK_REGION: GlassRegion = {
-  id: 'titlebar',
+  id: 'chrome',
   x: 0,
   y: 0,
   width: 0,
@@ -204,11 +204,12 @@ export class GlassRegionController {
 /** Returns null when region glass is unavailable (opaque or vibrancy backend). */
 export function createGlassController(
   window: BaseWindow,
-  tint: string
+  tint: string,
+  style: GlassStyle = resolveGlassStyle()
 ): GlassRegionController | null {
   const support = probeGlassSupport();
   if (!support.liquid) return null;
   const { addon } = loadNativeAddon();
   if (!addon) return null;
-  return new GlassRegionController(window, addon, tint, resolveGlassStyle());
+  return new GlassRegionController(window, addon, tint, style);
 }

@@ -247,3 +247,15 @@ body {
 .console-page > .ant-space {
   width: 100%;
 }
+
+.video-domain-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 170px auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.video-domain-empty {
+  color: var(--muted);
+  font-size: 12px;
+}

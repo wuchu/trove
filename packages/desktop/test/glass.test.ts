@@ -4,7 +4,6 @@ import {
   computeFloatingGlassRegion,
   computeGlassRegions,
   FLOATING_CHAT_RADIUS,
-  type GlassRegion,
 } from '../src/window/glass-regions';
 import { resolveGlassState, resolveGlassStyle } from '../src/window/glass-state';
 
@@ -24,12 +23,9 @@ function layout(overrides: Partial<ViewLayout> = {}): ViewLayout {
     backdrop: { x: 0, y: 96, width: 800, height: 704 },
     contentTop: 96,
     chatRect: { x: 800, y: 44, width: 400, height: 756 },
+    captureRect: null,
     ...overrides,
   };
-}
-
-function overlaps(a: GlassRegion, b: GlassRegion): boolean {
-  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
 describe('resolveGlassStyle', () => {
@@ -111,44 +107,23 @@ describe('resolveGlassState', () => {
 });
 
 describe('computeGlassRegions', () => {
-  it('tiles the chrome without overlap with a docked chat', () => {
-    const regions = computeGlassRegions(layout(), { chatDock: 'docked' });
-    expect(regions.map((region) => region.id)).toEqual(['chrome', 'titlebar', 'chat']);
-    for (let i = 0; i < regions.length; i += 1) {
-      for (let j = i + 1; j < regions.length; j += 1) {
-        expect(overlaps(regions[i], regions[j]), `${regions[i].id} × ${regions[j].id}`).toBe(false);
-      }
-    }
+  it('covers the whole window with one pane', () => {
+    expect(computeGlassRegions(layout(), { chatDock: 'docked' })).toEqual([
+      { id: 'chrome', x: 0, y: 0, width: 1200, height: 800, cornerRadius: 0 },
+    ]);
   });
 
-  it('merges the title band and address row into one pane when the chat is off', () => {
-    const regions = computeGlassRegions(layout(), { chatDock: 'off' });
-    expect(regions.map((region) => region.id)).toEqual(['chrome']);
-    expect(regions[0]).toMatchObject({ x: 0, y: 0, width: 1200, height: 98 });
+  it('stays a single pane with chat and capture columns open', () => {
+    const regions = computeGlassRegions(
+      layout({ captureRect: { x: 400, y: 96, width: 400, height: 704 } }),
+      { chatDock: 'docked' }
+    );
+    expect(regions).toHaveLength(1);
+    expect(regions[0]).toMatchObject({ x: 0, y: 0, width: 1200, height: 800 });
   });
 
-  it('keeps one chrome pane while the chat floats', () => {
-    const regions = computeGlassRegions(layout(), { chatDock: 'floating' });
-    expect(regions.map((region) => region.id)).toEqual(['chrome']);
-    expect(regions[0]).toMatchObject({ x: 0, y: 0, width: 1200, height: 98 });
-  });
-
-  it('splits the chrome into an L around a docked chat column', () => {
-    const [chrome, titlebar] = computeGlassRegions(layout(), { chatDock: 'docked' });
-    expect(chrome).toMatchObject({ x: 0, y: 0, width: 800, height: 98 });
-    expect(titlebar).toMatchObject({ x: 800, y: 0, width: 400, height: 44 });
-  });
-
-  it('never draws a horizontal pane edge across the address row', () => {
-    for (const chatDock of ['off', 'floating', 'docked'] as const) {
-      const regions = computeGlassRegions(layout(), { chatDock });
-      const chrome = regions.find((region) => region.id === 'chrome');
-      expect(chrome).toMatchObject({ y: 0, height: 98 });
-      for (const region of regions) {
-        if (region.id === 'chat' || region === chrome) continue;
-        expect(region.x).toBeGreaterThanOrEqual(chrome!.width);
-      }
-    }
+  it('returns no regions for an empty window', () => {
+    expect(computeGlassRegions({ chrome: { width: 0, height: 0 } })).toEqual([]);
   });
 });
 

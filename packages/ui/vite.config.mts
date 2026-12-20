@@ -34,9 +34,12 @@ export default defineConfig(({ command }) => ({
   plugins: [react(), devCspPlugin()],
   // `i18n` is a linked workspace package built to CommonJS; prebundle it so the
   // dev server exposes its named exports as ESM (the production build handles
-  // the interop itself).
+  // the interop itself). Force the prebundle on each start: the optimizer does
+  // not watch the linked package's `dist`, so a rebuilt catalog would otherwise
+  // serve stale messages (and missing keys) until the cache is cleared.
   optimizeDeps: {
     include: ['i18n'],
+    force: true,
   },
   server: {
     host: '127.0.0.1',
@@ -67,6 +70,7 @@ export default defineConfig(({ command }) => ({
         capture: path.resolve(rootDir, 'pages/capture.html'),
         omnibox: path.resolve(rootDir, 'pages/omnibox.html'),
         permissionBubble: path.resolve(rootDir, 'pages/permission-bubble.html'),
+        toolsMenu: path.resolve(rootDir, 'pages/tools-menu.html'),
         start: path.resolve(rootDir, 'pages/static/start.html'),
         error: path.resolve(rootDir, 'pages/static/error.html'),
       },

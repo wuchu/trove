@@ -1,17 +1,17 @@
 import {
   DEFAULT_CAPTURE_CONFIG,
   type CaptureConfig,
+  type CaptureEventInput,
   type CaptureSessionSnapshot,
   type CaptureSink,
   type CaptureStatus,
   type CompletedTrack,
-  type VideoMode,
 } from './types';
 import { CaptureSessionStore } from './session-store';
 import { PageSession } from './page-session';
 import { TrackPairer, type Muxer, type TrackPair } from './mux';
 import type { CaptureTarget } from './target';
-import { resolveVideoCaptureMode } from './video-mode';
+import { resolveVideoCapture, type VideoCaptureHostSetting } from './video-mode';
 
 interface CaptureRunnerOptions {
   tabId: string;
@@ -31,20 +31,13 @@ export class CaptureRunner {
   private pageSession: PageSession | null = null;
   private pairer: TrackPairer | null = null;
   private active = false;
-  private defaultVideoMode: VideoMode;
-  private videoModeByHost: Record<string, VideoMode> = {};
-  private gapFillDefault: boolean;
-  /** Explicit panel choice for this tab; beats host derivation. */
-  private videoOverride: VideoMode | null = null;
-  private gapFillOverride: boolean | null = null;
+  private videoCaptureByHost: Readonly<Record<string, VideoCaptureHostSetting>> = {};
 
   constructor(options: CaptureRunnerOptions) {
     this.tabId = options.tabId;
     this.sink = options.sink;
     this.muxer = options.muxer;
     this.config = { ...DEFAULT_CAPTURE_CONFIG, ...options.config };
-    this.defaultVideoMode = this.config.videoMode;
-    this.gapFillDefault = this.config.gapFill;
     this.session = new CaptureSessionStore(options.tabId, options.onState);
     this.session.setVideoMode(this.config.videoMode);
     this.session.setGapFill(this.config.gapFill);
@@ -58,41 +51,14 @@ export class CaptureRunner {
     return this.session.snapshot();
   }
 
-  /** Explicit mode choice for this tab's session. */
-  setVideoMode(mode: VideoMode): void {
-    this.videoOverride = mode;
-    this.config.videoMode = mode;
-    this.session.setVideoMode(mode);
-    this.pageSession?.updateConfig({ videoMode: mode });
+  /** Apply per-domain video settings; later observations use the new values. */
+  setVideoCaptureByHost(byHost: Readonly<Record<string, VideoCaptureHostSetting>>): void {
+    this.videoCaptureByHost = { ...byHost };
   }
 
-  /** Explicit gap-fill choice for this tab's session. */
-  setGapFill(enabled: boolean): void {
-    this.gapFillOverride = enabled;
-    this.config.gapFill = enabled;
-    this.session.setGapFill(enabled);
-    this.pageSession?.updateConfig({ gapFill: enabled });
-  }
-
-  /** Apply global default changes; per-tab overrides still win. */
-  updateDefaults(
-    defaultMode: VideoMode,
-    byHost: Readonly<Record<string, VideoMode>>,
-    gapFillDefault: boolean
-  ): void {
-    this.defaultVideoMode = defaultMode;
-    this.videoModeByHost = { ...byHost };
-    this.gapFillDefault = gapFillDefault;
-    if (this.videoOverride === null) {
-      this.config.videoMode = defaultMode;
-      this.session.setVideoMode(defaultMode);
-      this.pageSession?.updateConfig({ videoMode: defaultMode });
-    }
-    if (this.gapFillOverride === null) {
-      this.config.gapFill = gapFillDefault;
-      this.session.setGapFill(gapFillDefault);
-      this.pageSession?.updateConfig({ gapFill: gapFillDefault });
-    }
+  /** Record a one-shot outcome in this tab's feed without a session event. */
+  recordActivity(input: CaptureEventInput): void {
+    this.session.recordActivity(input);
   }
 
   applyConfig(update: Partial<CaptureConfig>): void {
@@ -103,15 +69,11 @@ export class CaptureRunner {
   async start(target: CaptureTarget, view: 'page' | 'agent'): Promise<void> {
     if (this.active) return;
 
-    const mode =
-      this.videoOverride ??
-      resolveVideoCaptureMode(target.getUrl(), this.defaultVideoMode, this.videoModeByHost);
-    this.config.videoMode = mode;
-    this.session.setVideoMode(mode);
-    if (this.gapFillOverride === null) {
-      this.config.gapFill = this.gapFillDefault;
-      this.session.setGapFill(this.gapFillDefault);
-    }
+    const resolved = resolveVideoCapture(target.getUrl(), this.videoCaptureByHost);
+    this.config.videoMode = resolved.mode;
+    this.config.gapFill = resolved.gapFill;
+    this.session.setVideoMode(resolved.mode);
+    this.session.setGapFill(resolved.gapFill);
 
     this.session.start({
       pageUrl: target.getUrl(),
@@ -142,6 +104,7 @@ export class CaptureRunner {
       onTrack: (track) => {
         this.pairer?.add(track);
       },
+      resolveVideoConfig: (url) => resolveVideoCapture(url, this.videoCaptureByHost),
     });
 
     try {
@@ -172,12 +135,10 @@ export class CaptureRunner {
     pairer?.dispose();
 
     this.session.stop(reason, status);
-    this.videoOverride = null;
-    this.gapFillOverride = null;
-    this.config.videoMode = this.defaultVideoMode;
-    this.session.setVideoMode(this.defaultVideoMode);
-    this.config.gapFill = this.gapFillDefault;
-    this.session.setGapFill(this.gapFillDefault);
+    this.config.videoMode = 'off';
+    this.config.gapFill = false;
+    this.session.setVideoMode('off');
+    this.session.setGapFill(false);
   }
 
   private async saveImage(input: {

@@ -27,6 +27,12 @@
   --chat-inset: 0px;
 }
 
+/* A docked Copilot beside the open Capture panel shares one glass surface, so
+   the seam needs a hairline to show where the columns split. */
+.chat-root[data-capture-neighbor='true'] {
+  border-left: 1px solid var(--chat-line);
+}
+
 .chat-root button {
   font-family: inherit;
   color: inherit;
@@ -751,12 +757,14 @@
 /* macOS glass surface                                                     */
 /* ----------------------------------------------------------------------- */
 
-/* The native material paints behind the page; content cards stay legible. */
+/* The native material paints behind the page; the root stacks the chrome field
+   and the active-tab band once, matching the toolbar. */
 .chat-root[data-glass='true'] {
   --chat-canvas: transparent;
   --chat-card: color-mix(in srgb, var(--surface-card) 88%, transparent);
   --chat-line: var(--glass-edge);
-  background: transparent;
+  background-color: var(--glass-chrome-tint);
+  background-image: linear-gradient(var(--chrome-band-surface), var(--chrome-band-surface));
 }
 
 .chat-root[data-glass='true'] .chat-composer {

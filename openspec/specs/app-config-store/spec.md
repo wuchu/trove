@@ -150,3 +150,4 @@ The app SHALL own the interface language as a persisted configuration field and 
 - **THEN** it SHALL NOT select that text from the `language` value
 - **AND** it SHALL return machine-readable identifiers for anything the console displays
 
+

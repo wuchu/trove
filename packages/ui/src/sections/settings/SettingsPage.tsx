@@ -27,6 +27,7 @@ import { useI18n, I18N_COVERAGE_COMPLETE } from '../../i18n';
 import { useDesktopTheme, type ThemeMode } from '../../theme';
 import { AiSettingsPane } from './AiSettingsPane';
 import { DiagnosticsCard } from './DiagnosticsCard';
+import { KeychainAutofillCard } from './KeychainAutofillCard';
 import { SettingsTabs } from './SettingsTabs';
 import { MediaStorageCard } from './MediaStorageCard';
 import { SitePermissionsCard } from './SitePermissionsCard';
@@ -36,9 +37,14 @@ import {
   MIN_VIDEO_SIZE_LIMIT,
   SUPPORTED_VIDEO_MIME_TYPES,
   type ExtensionConfig,
-  type VideoCaptureMode,
   type WorkspaceConfigInfo,
 } from '../../console/types';
+import {
+  VideoDomainsEditor,
+  domainsToConfig,
+  rowsFromConfig,
+  type VideoDomainRow,
+} from './VideoDomainsEditor';
 import type { Locale, MessageKey, MessageParams } from 'i18n';
 
 const api = window.desktop;
@@ -119,7 +125,7 @@ function SettingsSurface() {
   } = useConsoleData();
 
   const [maxVideoSizeMb, setMaxVideoSizeMb] = useState<number>(DEFAULT_MAX_VIDEO_SIZE_MB);
-  const [videoModeHostDraft, setVideoModeHostDraft] = useState('');
+  const [videoDomains, setVideoDomains] = useState<VideoDomainRow[]>([]);
   const [workspaceDraft, setWorkspaceDraft] = useState('');
   const [backendState, setBackendState] = useState<BackendState | null>(null);
 
@@ -143,12 +149,8 @@ function SettingsSurface() {
   }, [config.maxVideoSize]);
 
   useEffect(() => {
-    setVideoModeHostDraft(
-      Object.entries(config.videoCaptureModeByHost ?? {})
-        .map(([host, mode]) => `${host}=${mode}`)
-        .join('\n')
-    );
-  }, [config.videoCaptureModeByHost]);
+    setVideoDomains(rowsFromConfig(config.videoCaptureByHost));
+  }, [config.videoCaptureByHost]);
 
   useEffect(() => {
     setWorkspaceDraft(workspaceInfo?.pendingPath ?? workspaceInfo?.path ?? '');
@@ -258,41 +260,18 @@ function SettingsSurface() {
     );
   };
 
-  const handleVideoCaptureModeChange = async (mode: VideoCaptureMode) => {
-    await saveSetting({ videoCaptureMode: mode }, 'videoCaptureMode', t('settings.videoModeSaved'));
-  };
-
-  const handleFillGapsToggle = async (checked: boolean) => {
+  const handleVideoDomainsCommit = async (rows: VideoDomainRow[]) => {
+    setVideoDomains(rows);
     await saveSetting(
-      { videoAssemblyFillGaps: checked },
-      'videoAssemblyFillGaps',
-      checked ? t('settings.fillGapsEnabled') : t('settings.fillGapsDisabled')
+      { videoCaptureByHost: domainsToConfig(rows) },
+      'videoCaptureByHost',
+      t('settings.domainsSaved')
     );
   };
 
-  const handleVideoModeHostSave = async () => {
-    const next: Record<string, VideoCaptureMode> = {};
-    for (const rawLine of videoModeHostDraft.split('\n')) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-
-      const [rawHost, rawMode] = line.split('=').map((part) => part.trim());
-      const host = (rawHost ?? '').toLowerCase().replace(/^\*?\./, '');
-      if (!host) {
-        messageApi.error(t('settings.hostParseFailed', { line }));
-        return;
-      }
-      if (rawMode !== 'buffer-only' && rawMode !== 're-download') {
-        messageApi.error(t('settings.hostModeInvalid', { host }));
-        return;
-      }
-      next[host] = rawMode;
-    }
-
-    await saveSetting(
-      { videoCaptureModeByHost: next },
-      'videoCaptureModeByHost',
-      t('settings.hostOverridesSaved')
+  const handleVideoDomainsInvalid = (kind: 'invalid' | 'duplicate', host: string) => {
+    messageApi.error(
+      t(kind === 'invalid' ? 'settings.domainInvalid' : 'settings.domainDuplicate', { host })
     );
   };
 
@@ -356,6 +335,7 @@ function SettingsSurface() {
             <>
               <DesktopSettingsCard notify={(kind, text) => messageApi[kind](text)} />
               <SitePermissionsCard />
+              <KeychainAutofillCard />
               <Card className="options-card" title={t('settings.appearance')}>
                 <div className="status-row">
                   <Space direction="vertical" size={2}>
@@ -457,42 +437,13 @@ function SettingsSurface() {
                   </Form.Item>
 
                   <Form.Item
-                    label={t('settings.defaultCaptureMode')}
-                    extra={t('settings.defaultCaptureModeExtra')}
+                    label={t('settings.videoDomains')}
+                    extra={t('settings.videoDomainsExtra')}
                   >
-                    <Select
-                      value={config.videoCaptureMode}
-                      loading={saving.videoCapture}
-                      onChange={(mode) =>
-                        void handleVideoCaptureModeChange(mode as VideoCaptureMode)
-                      }
-                      options={[
-                        { value: 're-download', label: t('settings.mode.redownload') },
-                        { value: 'buffer-only', label: t('settings.mode.bufferOnly') },
-                      ]}
-                    />
-                  </Form.Item>
-
-                  <Form.Item
-                    label={t('settings.hostOverrides')}
-                    extra={t('settings.hostOverridesExtra')}
-                  >
-                    <Input.TextArea
-                      rows={3}
-                      value={videoModeHostDraft}
-                      onChange={(event) => setVideoModeHostDraft(event.target.value)}
-                      onBlur={() => void handleVideoModeHostSave()}
-                      placeholder={'douyin.com=buffer-only\ndouyinvod.com=buffer-only'}
-                    />
-                  </Form.Item>
-
-                  <Form.Item label={t('settings.fillGaps')} extra={t('settings.fillGapsExtra')}>
-                    <Switch
-                      checked={config.videoAssemblyFillGaps === true}
-                      loading={saving.videoCapture}
-                      onChange={(checked) => void handleFillGapsToggle(checked)}
-                      checkedChildren={t('settings.on')}
-                      unCheckedChildren={t('settings.off')}
+                    <VideoDomainsEditor
+                      value={videoDomains}
+                      onCommit={(rows) => void handleVideoDomainsCommit(rows)}
+                      onInvalid={handleVideoDomainsInvalid}
                     />
                   </Form.Item>
                 </Form>

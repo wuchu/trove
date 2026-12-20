@@ -1,16 +1,37 @@
 import { describe, expect, it } from 'vitest';
-import { shouldApplyInlineCompletion, shouldKeepAddressDraft } from '../src/shell/omnibox-state';
+import {
+  shouldApplyInlineCompletion,
+  shouldEndSessionOnChromePointer,
+  shouldSyncAddressFromNavigation,
+} from '../src/shell/omnibox-state';
 
-describe('shouldKeepAddressDraft', () => {
-  it('keeps a typed prefix that differs from the committed URL', () => {
-    expect(shouldKeepAddressDraft('127', 'http://127.0.0.1:9453/')).toBe(true);
-    expect(shouldKeepAddressDraft('google', 'https://google.com/search?q=x')).toBe(true);
+describe('shouldSyncAddressFromNavigation', () => {
+  it('suppresses navigation writes while the address session is active', () => {
+    expect(shouldSyncAddressFromNavigation(true)).toBe(false);
   });
 
-  it('does not keep empty values or the URL itself', () => {
-    expect(shouldKeepAddressDraft('', 'https://example.com/')).toBe(false);
-    expect(shouldKeepAddressDraft('https://example.com/', 'https://example.com/')).toBe(false);
-    expect(shouldKeepAddressDraft('example.com', 'https://example.com/')).toBe(false);
+  it('syncs the committed URL after the session ends', () => {
+    expect(shouldSyncAddressFromNavigation(false)).toBe(true);
+  });
+});
+
+describe('shouldEndSessionOnChromePointer', () => {
+  it('ends the session when a chrome click lands outside the address input', () => {
+    expect(
+      shouldEndSessionOnChromePointer({ sessionActive: true, targetIsAddressInput: false })
+    ).toBe(true);
+  });
+
+  it('keeps the session for clicks inside the address input', () => {
+    expect(
+      shouldEndSessionOnChromePointer({ sessionActive: true, targetIsAddressInput: true })
+    ).toBe(false);
+  });
+
+  it('does nothing when no session is active', () => {
+    expect(
+      shouldEndSessionOnChromePointer({ sessionActive: false, targetIsAddressInput: false })
+    ).toBe(false);
   });
 });
 

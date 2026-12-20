@@ -1,12 +1,21 @@
-import { elideUrl } from './url-display';
+/**
+ * The address-editing session is owned by the chrome. Navigation snapshots may
+ * only rewrite the field once the session has ended, even if the page briefly
+ * takes focus or starts loading mid-edit.
+ */
+export function shouldSyncAddressFromNavigation(sessionActive: boolean): boolean {
+  return !sessionActive;
+}
 
 /**
- * A focus bounce from the omnibox overlay must not overwrite text the user is
- * already editing. Treat the typed prefix as a draft only when it differs from
- * both the committed URL and its compact display form.
+ * A chrome pointer-down outside the address input is user intent to leave the
+ * omnibox; clicks on the omnibox overlay itself are handled by its own view.
  */
-export function shouldKeepAddressDraft(draft: string, url: string): boolean {
-  return Boolean(draft) && draft !== url && draft !== elideUrl(url);
+export function shouldEndSessionOnChromePointer(input: {
+  sessionActive: boolean;
+  targetIsAddressInput: boolean;
+}): boolean {
+  return input.sessionActive && !input.targetIsAddressInput;
 }
 
 interface InlineCompletionState {

@@ -180,13 +180,14 @@ The desktop application SHALL NOT maintain an in-application download manager, d
 
 ### Requirement: Untrusted content isolation
 
-Page views SHALL render untrusted sites without Node.js, preload scripts, or direct IPC access. Internal tab views MAY use an app-approved preload and SHALL be restricted to application-owned `trove://` routes.
+Page views SHALL render untrusted sites with sandboxing and context isolation enabled and without Node.js integration. A page view MAY load one app-approved content preload whose only purpose is the credential autofill affordance and its narrow, sender-verified IPC; that preload SHALL expose no page-world API. Internal tab views MAY use the trusted app preload and SHALL be restricted to application-owned `trove://` routes.
 
 #### Scenario: Create a page content view
 
 - **WHEN** the application creates a page content view
 - **THEN** the view SHALL run with sandboxing and context isolation enabled
-- **AND** it SHALL NOT have Node.js integration, a preload script, or the webview tag enabled
+- **AND** it SHALL NOT have Node.js integration or the webview tag enabled
+- **AND** any preload SHALL be the app-approved credential preload only
 
 #### Scenario: Create a section view
 
@@ -196,8 +197,9 @@ Page views SHALL render untrusted sites without Node.js, preload scripts, or dir
 
 #### Scenario: Site attempts privileged access
 
-- **WHEN** a site in a page view attempts to access Node.js or the application IPC bridge
+- **WHEN** a site in a page view attempts to access Node.js or the general application IPC bridge
 - **THEN** the access SHALL fail
+- **AND** the only reachable IPC SHALL be the credential preload's narrow, sender-verified channels
 
 #### Scenario: Page content navigates to an internal route
 
@@ -266,7 +268,7 @@ The application SHALL support hiding and revealing tab views without losing stat
 
 ### Requirement: Collapsible side panels
 
-The application SHALL provide a global Chat surface controlled by a Chat toggle at the trailing edge of the title band, and a right Capture panel that exists only while a page tab is active and is controlled from the toolbar. The Capture panel SHALL be a single global dock whose content is the active page tab's capture state; it SHALL re-target when the active page tab changes and SHALL be hidden while an internal tab is active. The Chat surface SHALL float as a sidecar window in windowed mode, except when it is docked because the window is fullscreen or there is insufficient space to its right. In floating mode the Chat surface SHALL NOT resize the content view. In docked mode the Chat surface SHALL occupy a 400px right column and SHALL resize the content view by 400px. The Capture panel SHALL start below the address row, SHALL be 320 pixels wide, SHALL resize the page content view by the same width, and SHALL sit immediately left of the docked Chat column when docked or extend to the window's right edge when the Chat surface is floating. The Chat and Capture states SHALL persist across restarts.
+The application SHALL provide a global Chat surface controlled by a Chat toggle at the trailing edge of the title band, and a right Capture panel that exists only while a page tab is active and is controlled from the toolbar. The Capture panel SHALL be a single global dock whose content is the active page tab's capture state; it SHALL re-target when the active page tab changes and SHALL be hidden while an internal tab is active. The Chat surface SHALL float as a sidecar window in windowed mode, except when it is docked because the window is fullscreen or there is insufficient space to its right. In floating mode the Chat surface SHALL NOT resize the content view. In docked mode the Chat surface SHALL occupy a 400px right column and SHALL resize the content view by 400px. The Capture panel SHALL start below the address row, SHALL use a persisted preferred width of 320 pixels by default, SHALL be resized by dragging a divider on its leading edge, SHALL keep a minimum width of 280 pixels, SHALL NOT reduce the page content view below 480 pixels while the window leaves room for both, SHALL resize the page content view by the same width, and SHALL sit immediately left of the docked Chat column when docked or extend to the window's right edge when the Chat surface is floating. The Chat and Capture states, including the Capture panel's preferred width, SHALL persist across restarts.
 
 #### Scenario: Default layout
 
@@ -302,14 +304,41 @@ The application SHALL provide a global Chat surface controlled by a Chat toggle 
 #### Scenario: Capture panel sits between the page and a docked Chat
 
 - **WHEN** the Chat is docked and the Capture panel is open
-- **THEN** the Capture panel SHALL occupy the rightmost 320 pixels of the content region
+- **THEN** the Capture panel SHALL occupy the rightmost strip of the content region equal to its current width
 - **AND** the Chat column SHALL remain immediately to its right
+- **AND** a hairline divider SHALL separate the two columns so they read as distinct panels on the shared glass surface
 - **AND** neither panel SHALL overlap the page view
 
 #### Scenario: Capture panel fills the edge when the Chat is floating or closed
 
 - **WHEN** the Chat is floating or closed and the Capture panel is open
 - **THEN** the Capture panel SHALL extend from the content top to the window's right edge
+
+#### Scenario: Drag the Capture panel divider
+
+- **WHEN** the user drags the divider on the panel's leading edge
+- **THEN** the panel SHALL follow the pointer horizontally while the drag is active
+- **AND** the page content view SHALL contract or expand by the same amount
+- **AND** the panel's right edge SHALL stay anchored to the docked Chat column or the window edge
+- **AND** releasing the pointer SHALL persist the resulting width as the preferred width
+
+#### Scenario: Divider respects width bounds
+
+- **WHEN** the user drags the divider beyond a bound
+- **THEN** the panel width SHALL stop at 280 pixels on the narrow side
+- **AND** it SHALL stop before the page content view shrinks below 480 pixels, or at 720 pixels, whichever is smaller
+- **AND** when the window is too narrow for both floors, the panel SHALL keep its minimum width and the page content view SHALL take the remainder
+
+#### Scenario: Reset the Capture panel width
+
+- **WHEN** the user double-clicks the divider
+- **THEN** the panel width SHALL return to 320 pixels and that width SHALL be persisted
+
+#### Scenario: Window resize preserves the preferred width
+
+- **WHEN** the window shrinks so the preferred width no longer fits
+- **THEN** the panel SHALL render at the largest width the bounds allow without changing the persisted preferred width
+- **AND** when the window widens again the panel SHALL return to the preferred width
 
 #### Scenario: Capture panel stays above content and below modals
 
@@ -328,6 +357,22 @@ The application SHALL provide a global Chat surface controlled by a Chat toggle 
 
 - **WHEN** the application restarts
 - **THEN** the last open/closed state of the Chat surface and the Capture panel SHALL be restored
+- **AND** the Capture panel's preferred width SHALL be restored
+
+### Requirement: Capture panel header
+
+The Capture panel SHALL keep its title and Start/Stop controls in a header pinned to the top of the panel. Scrolling the panel content SHALL NOT move the header out of view, and the header SHALL stay above the panel's gallery, candidates, and log while they scroll.
+
+#### Scenario: Header stays while content scrolls
+
+- **WHEN** the capture log or candidate list overflows and the user scrolls the panel
+- **THEN** the title and Start/Stop controls SHALL remain visible at the top of the panel
+- **AND** the scrolled content SHALL pass beneath the header
+
+#### Scenario: Header at any panel width
+
+- **WHEN** the panel is at its minimum or maximum width
+- **THEN** the header controls SHALL stay fully visible and clickable without horizontal overflow
 
 ### Requirement: Tools menu renders above content
 
@@ -539,3 +584,53 @@ The toolbar SHALL place the Capture activity indicator immediately before the to
 
 - **WHEN** the Chat is docked and the toolbar renders
 - **THEN** the 更多 trigger SHALL sit at the toolbar row's trailing edge, which ends at the docked Chat column
+
+### Requirement: Window teardown completes despite destroyed objects
+
+When the main window closes, the application SHALL complete cleanup of every owned surface (capture overlay, hover preview, omnibox, permission bubbles, chat sidecar, tab-view ownership, glass resources) even if one cleanup step fails on an already-destroyed object, and SHALL NOT surface an uncaught-exception dialog during normal window close or application quit.
+
+#### Scenario: Close window with hover preview attached
+
+- **WHEN** the user closes the window while a link hover-preview overlay is attached
+- **THEN** the application SHALL destroy the hover-preview contents without throwing
+- **AND** no error dialog SHALL appear
+
+#### Scenario: One teardown step failure does not skip the rest
+
+- **WHEN** any single teardown step for an overlay or view fails
+- **THEN** the application SHALL continue with all remaining teardown steps
+- **AND** it SHALL release omnibox, capture, and overlay module state so a subsequently created window starts clean
+
+#### Scenario: Quit from the dock or menu bar
+
+- **WHEN** the user quits the application while the window is open
+- **THEN** the shutdown SHALL complete without an uncaught-exception dialog
+- **AND** it SHALL NOT leave helper views or native overlays alive after the window is destroyed
+
+#### Scenario: Stale window reference after close
+
+- **WHEN** any retained reference queries attachment or overlay state after the window has been destroyed
+- **THEN** the query SHALL return a safe negative result instead of throwing
+
+### Requirement: State publishing is quiesced during quit
+
+Once application shutdown begins tearing down persistent storage, the shell SHALL stop publishing tab, copilot, and window state, and SHALL NOT query history or chat storage from asynchronous web content events. Quitting SHALL therefore complete without an uncaught-exception dialog caused by closed storage.
+
+#### Scenario: Late tab event after storage teardown
+
+- **GIVEN** the application is quitting and its chat/history storage has been closed
+- **WHEN** an asynchronous WebContents event (such as a stopped load or destroyed view) fires a state publish
+- **THEN** the publish SHALL be ignored without querying storage
+- **AND** no error dialog SHALL appear
+
+#### Scenario: Copilot state reads during quit
+
+- **WHEN** a copilot state broadcast is requested after quit-time storage teardown started
+- **THEN** the broadcast SHALL be skipped
+- **AND** chat storage SHALL not be read
+
+#### Scenario: Publishing stays live before teardown
+
+- **GIVEN** the user pressed quit but storage teardown has not started
+- **WHEN** tabs or page loads update while shutdown work is still running
+- **THEN** state publishing SHALL continue normally

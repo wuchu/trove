@@ -180,7 +180,7 @@ The console media library SHALL perform media management through the typed deskt
 
 The settings page SHALL organize its configuration surfaces into an in-section tab bar instead of a single scrolling card stack. The tab bar SHALL contain five tabs — 通用, AI, 捕获, 存储与数据, and 诊断 — and SHALL select 通用 by default. Each existing configuration surface SHALL appear in exactly one tab:
 
-- 通用: desktop controls (session, launch at login, search engine, history, backend), the 站点权限 stored-permission card, and appearance/theme.
+- 通用: desktop controls (session, launch at login, search engine, history, backend), the 站点权限 stored-permission card, the macOS Keychain login autofill card, and appearance/theme.
 - AI: an inner sub-tab bar described below; no AI card SHALL render outside it.
 - 捕获: video capture settings and advanced video capture settings.
 - 存储与数据: data/profile information, workspace summary, storage workspace path, and media index maintenance.
@@ -249,3 +249,10 @@ Both tab bars SHALL be in-section organization mechanisms and SHALL NOT introduc
 - **THEN** the 站点权限 card SHALL list the stored decisions for the active profile with origin, permission, and decision
 - **AND** each entry SHALL offer a revoke action
 - **AND** the card SHALL offer a clear-all action
+
+#### Scenario: Keychain autofill card in 通用
+
+- **WHEN** the user views the 通用 tab
+- **THEN** the Keychain autofill card SHALL expose an enable switch for reading login credentials from the macOS Keychain
+- **AND** the switch SHALL default to off
+- **AND** enabling it SHALL take effect without restarting the application

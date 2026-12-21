@@ -17,11 +17,11 @@
 
 ## 3. Verification
 
-- [ ] 3.1 In the `development` profile, check both themes with glass active and with `BMR_GLASS_STYLE=regular`, plus Reduce Transparency: the active tab reads as a strong semi-transparent black chip with light ink, inactive tabs as weaker grey chips, hover and close affordance still behave, and the address capsule shows no border or focus ring in any state; capture app-window-only screenshots
-- [ ] 3.2 Check the address progress on a fast page, a deliberately slow page, a redirect-heavy site (e.g. a login/SSO hop or an `http→https` redirect), a failed navigation, an internal `trove://` page, and while editing the address mid-load; confirm rapid epochs read as one continuous bar, no pointer interception, no text-contrast regression, and no stale partial bar
+- [x] 3.1 In the `development` profile, check both themes with glass active and with `BMR_GLASS_STYLE=regular`, plus Reduce Transparency: the active tab reads as a strong semi-transparent black chip with light ink, inactive tabs as weaker grey chips, hover and close affordance still behave, and the address capsule shows no border or focus ring in any state; capture app-window-only screenshots
+- [x] 3.2 Check the address progress on a fast page, a deliberately slow page, a redirect-heavy site (e.g. a login/SSO hop or an `http→https` redirect), a failed navigation, an internal `trove://` page, and while editing the address mid-load; confirm rapid epochs read as one continuous bar, no pointer interception, no text-contrast regression, and no stale partial bar
 - [x] 3.3 Run `pnpm test` and `pnpm lint` from the repo root and confirm both pass
 
 ## 4. Workflow follow-up
 
-- [ ] 4.1 Land after `stabilize-omnibox-during-load` is archived (same `main.ts` / `Shell.tsx` regions); re-read those regions before editing
-- [ ] 4.2 Validate the change, sync the three delta specs into `openspec/specs/`, and archive it
+- [x] 4.1 Land after `stabilize-omnibox-during-load` is archived (same `main.ts` / `Shell.tsx` regions); re-read those regions before editing
+- [x] 4.2 Validate the change, sync the three delta specs into `openspec/specs/`, and archive it

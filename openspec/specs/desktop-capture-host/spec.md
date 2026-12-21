@@ -111,19 +111,43 @@ When a page serves one video as separate audio and video resources, the desktop 
 - **THEN** the host SHALL retain the individual tracks
 - **AND** it SHALL record the reason in the capture session
 
-### Requirement: One-shot capture parity
+### Requirement: Pointer save to library
 
-The desktop host SHALL support user-initiated page scanning and one-shot saving of HTTP, data, and blob media without creating a capture session.
+The desktop host SHALL offer a page context-menu action that saves the media resource under the pointer into the media library as a one-shot capture. It SHALL resolve images, videos, audio, posters, and CSS background images from the click coordinates, accept `http:`, `https:`, `data:`, and `blob:` sources using the page's session, dedupe by content hash, and never create or modify a capture session or its debugger.
 
-#### Scenario: Scan the current page
-- **WHEN** the user requests a one-shot scan
-- **THEN** the host SHALL collect eligible media candidates from the page
-- **AND** it SHALL show the candidates before saving
+#### Scenario: Image under the pointer
 
-#### Scenario: Save selected candidates
-- **WHEN** the user selects candidates and confirms
-- **THEN** the host SHALL ingest the selected media
-- **AND** it SHALL NOT create or modify a capture session
+- **WHEN** the user opens the context menu over an image and chooses 保存到我的库
+- **THEN** the host SHALL fetch and ingest that image
+- **AND** the saved item SHALL be visible in the media library
+
+#### Scenario: Background image under the pointer
+
+- **WHEN** the user opens the context menu over an element that renders a CSS background image
+- **THEN** the context menu SHALL offer 保存到我的库 for that background source
+- **AND** choosing it SHALL ingest the background image
+
+#### Scenario: In-memory source
+
+- **WHEN** the resolved source is a `blob:` or `data:` URL
+- **THEN** the host SHALL read it through the page context before ingest
+- **AND** the saved item SHALL carry the page URL as its capture context
+
+#### Scenario: Nothing saveable under the pointer
+
+- **WHEN** the click coordinates match no image, video, audio, poster, or background image source
+- **THEN** the context menu SHALL NOT offer 保存到我的库
+
+#### Scenario: Duplicate content
+
+- **WHEN** the resolved resource matches an existing file's content hash
+- **THEN** the host SHALL report a duplicate without creating a second file
+
+#### Scenario: No session created
+
+- **WHEN** the user saves a resource from the context menu while no capture session is active for that tab
+- **THEN** the host SHALL NOT start a session
+- **AND** the saved item SHALL still appear in that tab's panel activity gallery
 
 ### Requirement: Capture gating and session events
 
@@ -152,32 +176,32 @@ The desktop capture host SHALL capture only for views that the user or an agent 
 - **THEN** each event SHALL be attributed to its owning tab
 - **AND** a consumer filtering by tab SHALL see only that tab's events
 
-### Requirement: Host-driven capture configuration
+### Requirement: Settings-driven capture configuration
 
-The desktop capture host SHALL derive capture behavior from the persisted capture settings for every per-tab session: per-host video mode, global default video mode, enabled video types, capture-videos switch, gap-fill default, and size limits. A per-tab video-mode or gap-fill choice SHALL override the default only for that tab's session.
+The desktop capture host SHALL derive capture behavior from persisted per-domain settings: each configured domain supplies a video mode and a gap-fill choice, and a domain without an entry captures no video. Enabled video types, the capture-videos switch, and size limits apply to every domain. A capture session SHALL use the settings in effect when it starts or when a response is observed; there is no per-tab override.
 
-#### Scenario: Per-host default
+#### Scenario: Configured domain captures video
 
-- **WHEN** capture starts for a page whose host has a configured video mode
-- **THEN** that session SHALL use the mode unless the tab has a session override
-- **AND** the session snapshot SHALL report the effective mode
+- **WHEN** capture observes a video response whose host matches a configured domain
+- **THEN** the host SHALL handle the response with that domain's video mode and gap-fill choice
+- **AND** the session snapshot SHALL report the effective values
 
-#### Scenario: Global default
+#### Scenario: Unconfigured domain stays off
 
-- **WHEN** capture starts for a host without a configured mode
-- **THEN** the session SHALL use the global default video mode
+- **WHEN** capture observes a video response whose host has no configured entry
+- **THEN** the host SHALL NOT record a video candidate, assembly job, or download
+- **AND** it SHALL record a skip with the video-disabled reason in the owning tab's session
 
-#### Scenario: Per-tab override
+#### Scenario: Concurrent sessions share settings
 
-- **WHEN** the user selects a video mode or gap-fill value in the capture panel for a tab
-- **THEN** that value SHALL apply only to that tab's session
-- **AND** other active sessions SHALL keep their own effective values
+- **WHEN** multiple sessions capture at the same time
+- **THEN** each SHALL use the per-domain settings for the page it is capturing
 
-#### Scenario: Concurrent sessions share defaults
+#### Scenario: Configuration change
 
-- **WHEN** settings change while multiple sessions are active
-- **THEN** unchanged defaults SHALL apply to every session that has no per-tab override
-- **AND** an overridden value SHALL remain in effect only for its tab
+- **WHEN** a domain's settings change while capture is active
+- **THEN** responses observed after the change SHALL use the new values
+- **AND** existing assembly jobs SHALL retain the mode under which they started
 
 #### Scenario: Enabled types and limits
 

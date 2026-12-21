@@ -41,6 +41,18 @@ The application SHALL present address-bar suggestions in either a native macOS s
 - **WHEN** the address field loses focus to a user interaction outside the chrome, the user presses Escape, the user submits or selects a suggestion, the active tab or section changes, the window loses focus, or no suggestions remain
 - **THEN** the application SHALL hide the suggestion surface
 
+#### Scenario: Page lifecycle does not dismiss suggestions
+
+- **WHEN** the overlay is visible and the active page starts loading, restarts its loading indication, redirects, commits a navigation, or updates its title without any user interaction
+- **THEN** the application SHALL keep the overlay visible
+- **AND** it SHALL keep the address draft unchanged
+
+#### Scenario: Page-restored focus does not dismiss suggestions
+
+- **WHEN** the overlay is visible and the active page script calls `window.focus()` or autofocuses its content during a load
+- **THEN** the application SHALL NOT dismiss the overlay
+- **AND** keyboard input SHALL continue to edit the address draft
+
 #### Scenario: Overlay load failure
 
 - **WHEN** the trusted overlay view cannot be loaded

@@ -7,7 +7,9 @@ import type { WebContents } from 'electron';
  * dormant until the user hovers a portrait <video>/<img>, at which point a
  * rotate entry button appears on the media. Clicking it enters an immersive
  * session — the element rotates 90° and fills the content viewport over a
- * black backdrop; Escape or the top-hover ✕ exits and restores everything.
+ * theme-following solid backdrop (nativeTheme keeps the page's
+ * prefers-color-scheme in sync with the app theme); Escape or the top-hover ✕
+ * exits and restores everything.
  * The script is idempotent: re-evaluating only refreshes button labels.
  */
 
@@ -21,7 +23,7 @@ export interface PortraitViewerLabels {
 const ICON_ROTATE =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
   'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-  '<path d="M21 8a9 9 0 1 0 2 6"/>' +
+  '<path d="M21 12a9 9 0 1 1-9-9c2.523 0 4.874 1 6.622 2.582L21 8.952"/>' +
   '<path d="M21 3v5h-5"/></svg>';
 
 const ICON_CLOSE =
@@ -29,12 +31,20 @@ const ICON_CLOSE =
   'stroke-width="2" stroke-linecap="round">' +
   '<path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
 
+// no-drag is mandatory: sites adapted to their own Electron shells (Douyin's
+// __isFullPlayer header) stamp -webkit-app-region:drag across the viewport top,
+// and Chromium turns mousedown on those pixels into a native window drag
+// before any JS—regardless of z-index—sees the event. Only an explicit
+// no-drag carves our overlays out of that region.
+const NO_DRAG = '-webkit-app-region:no-drag !important;';
+
 const ENTRY_CSS =
   'position:fixed !important;z-index:2147483646 !important;width:36px;height:36px;' +
   'border-radius:50% !important;background:rgba(20,20,23,0.78) !important;' +
   'border:1px solid rgba(255,255,255,0.28) !important;color:#fff !important;' +
   'display:flex !important;align-items:center;justify-content:center;cursor:pointer;' +
-  'box-shadow:0 4px 14px rgba(0,0,0,0.4);';
+  'box-shadow:0 4px 14px rgba(0,0,0,0.4);' +
+  NO_DRAG;
 
 const CLOSE_CSS =
   'position:fixed !important;top:14px !important;left:50% !important;' +
@@ -42,11 +52,15 @@ const CLOSE_CSS =
   'border-radius:50% !important;background:rgba(20,20,23,0.82) !important;' +
   'border:1px solid rgba(255,255,255,0.28) !important;color:#fff !important;' +
   'display:flex !important;align-items:center;justify-content:center;cursor:pointer;' +
-  'opacity:0;pointer-events:none;transition:opacity 0.15s;';
+  'opacity:0;pointer-events:none;transition:opacity 0.15s;' +
+  NO_DRAG;
 
 const BACKDROP_CSS =
-  'position:fixed !important;inset:0 !important;background:#000 !important;' +
-  'z-index:2147483645 !important;';
+  'position:fixed !important;inset:0 !important;' + 'z-index:2147483645 !important;';
+
+// Matches the desktop palettes' BgBase so the viewer reads as part of the app.
+const BACKDROP_DARK = '#1F1F1F';
+const BACKDROP_LIGHT = '#EFEFEE';
 
 /** Build the evaluate expression that installs or refreshes the viewer. */
 export function buildPortraitViewerScript(labels: PortraitViewerLabels): string {
@@ -57,6 +71,8 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
   const entryCss = JSON.stringify(ENTRY_CSS);
   const closeCss = JSON.stringify(CLOSE_CSS);
   const backdropCss = JSON.stringify(BACKDROP_CSS);
+  const darkColor = JSON.stringify(BACKDROP_DARK);
+  const lightColor = JSON.stringify(BACKDROP_LIGHT);
   return `(() => {
   if (window.${SENTINEL}) {
     window.${SENTINEL}.setLabels(${entry}, ${exit});
@@ -77,7 +93,11 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
     keyHandler: null,
     moveHandler: null,
     resizeHandler: null,
+    themeHandler: null,
+    home: null,
   };
+  const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+  const backdropColor = () => (darkScheme.matches ? ${darkColor} : ${lightColor});
   const intrinsic = (el) =>
     el.tagName === 'VIDEO'
       ? [el.videoWidth, el.videoHeight]
@@ -95,9 +115,10 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
   const geometry = (el) => {
     const dims = intrinsic(el);
     const ratio = dims[0] / dims[1];
-    const footprintW = Math.min(innerWidth, innerHeight / ratio);
-    const footprintH = footprintW * ratio;
-    return { boxW: Math.round(footprintH), boxH: Math.round(footprintW) };
+    // Cover the content viewport after rotation: the on-screen box spans both
+    // axes, overflowing (cropped) edges instead of leaving letterbox bars.
+    const screenW = Math.max(innerWidth, Math.round(innerHeight / ratio));
+    return { boxW: Math.round(screenW * ratio), boxH: screenW };
   };
   const declaration = (el) => {
     const g = geometry(el);
@@ -109,6 +130,26 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
       'object-fit:contain !important;' +
       'z-index:2147483646 !important;'
     );
+  };
+  // A transformed ancestor hijacks the fixed-position containing block and a
+  // positioned/z-indexed ancestor clamps painting order (Douyin's swiper track
+  // does both), so the media is re-parented under body for the session. The
+  // site's own controls end up under the backdrop — intended, the spec hides
+  // site UI during immersive view.
+  const detachToBody = (el) => {
+    const home = { parent: el.parentElement, next: el.nextSibling };
+    document.body.appendChild(el);
+    return home;
+  };
+  const rehome = (el, home) => {
+    if (home.parent && home.parent.isConnected && home.parent.insertBefore) {
+      const ref = home.next && home.next.parentNode === home.parent ? home.next : null;
+      home.parent.insertBefore(el, ref);
+    } else if (el.parentNode) {
+      // Original container was virtualized away: drop the element entirely so
+      // its audio cannot ghost-play detached from the feed.
+      el.parentNode.removeChild(el);
+    }
   };
   const reposition = () => {
     if (!s.node) return;
@@ -149,12 +190,14 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
   const positionEntry = () => {
     if (!s.entryBtn || !s.hovered) return;
     const r = s.hovered.getBoundingClientRect();
-    // Clamp to the visible viewport: feed players often extend the media box
-    // past the window, and an off-screen button is unclickable.
-    const right = Math.min(r.right, innerWidth);
-    const bottom = Math.min(r.bottom, innerHeight);
-    const left = Math.max(8, right - 48);
-    const top = Math.max(8, bottom - 48);
+    // Media top edge, horizontally centered with a slight right bias (mirrors
+    // the ✕), clamped into the viewport so it stays reachable when the media
+    // box overflows or scrolls off-screen.
+    const x = r.left ?? r.x ?? 0;
+    const y = r.top ?? r.y ?? 0;
+    const cx = x + (r.width ?? 0) / 2 + 24;
+    const left = Math.min(Math.max(cx - 18, 8), innerWidth - 44);
+    const top = Math.min(Math.max(y + 12, 8), innerHeight - 44);
     s.entryBtn.style.left = Math.round(left) + 'px';
     s.entryBtn.style.top = Math.round(top) + 'px';
   };
@@ -168,7 +211,6 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
       s.entryBtn.setAttribute('style', ${entryCss});
       s.entryBtn.title = labels.entry;
       s.entryBtn.innerHTML = ${iconRotate};
-      s.entryBtn.addEventListener('click', () => enter(el));
       document.body.appendChild(s.entryBtn);
       positionEntry();
     }
@@ -177,7 +219,9 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
     if (s.node) {
       if (s.backup && s.backup.cssText === null) s.node.removeAttribute('style');
       else if (s.backup) s.node.setAttribute('style', s.backup.cssText);
+      if (s.home) rehome(s.node, s.home);
     }
+    s.home = null;
     if (s.observer) {
       s.observer.disconnect();
       s.observer = null;
@@ -201,6 +245,10 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
       window.removeEventListener('resize', s.resizeHandler);
       s.resizeHandler = null;
     }
+    if (s.themeHandler) {
+      darkScheme.removeEventListener('change', s.themeHandler);
+      s.themeHandler = null;
+    }
     hideEntry();
   };
   const enter = (el) => {
@@ -208,16 +256,23 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
     exit();
     s.node = el;
     s.backup = { cssText: el.getAttribute('style') };
+    s.home = detachToBody(el);
     s.backdrop = document.createElement('div');
     s.backdrop.setAttribute('data-trove-portrait', 'backdrop');
     s.backdrop.setAttribute('style', ${backdropCss});
+    // CSSOM assignment: injected page <style> would fall to site CSP, and the
+    // change listener keeps the backdrop themed when the app theme flips.
+    s.backdrop.style.background = backdropColor();
+    s.themeHandler = () => {
+      if (s.backdrop) s.backdrop.style.background = backdropColor();
+    };
+    darkScheme.addEventListener('change', s.themeHandler);
     document.body.appendChild(s.backdrop);
     s.closeBtn = document.createElement('div');
     s.closeBtn.setAttribute('data-trove-portrait', 'close');
     s.closeBtn.setAttribute('style', ${closeCss});
     s.closeBtn.title = labels.exit;
     s.closeBtn.innerHTML = ${iconClose};
-    s.closeBtn.addEventListener('click', exit);
     document.body.appendChild(s.closeBtn);
     s.observer = new MutationObserver(reposition);
     s.observer.observe(el, { attributes: true, attributeFilter: ['style'] });
@@ -231,13 +286,13 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
     document.addEventListener('keydown', s.keyHandler, true);
     s.moveHandler = (e) => {
       if (!s.node) return;
-      if (!s.node.isConnected) {
+      if (!s.node.isConnected || (s.home && s.home.parent && !s.home.parent.isConnected)) {
         exit();
         return;
       }
       const near = e.clientY !== undefined && e.clientY < TOP_ZONE;
       s.closeBtn.style.opacity = near ? '1' : '0';
-      s.closeBtn.style.pointerEvents = near ? 'auto' : 'none';
+      s.closeBtn.style.setProperty('pointer-events', near ? 'auto' : 'none', 'important');
     };
     document.addEventListener('pointermove', s.moveHandler, true);
     s.resizeHandler = reposition;
@@ -270,6 +325,25 @@ export function buildPortraitViewerScript(labels: PortraitViewerLabels): string 
     'pointermove',
     () => {
       if (s.entryBtn && s.hovered) positionEntry();
+    },
+    true
+  );
+  // Buttons live in the page, so clicks route through site handlers first.
+  // A window-capture listener beats the usual document-capture interceptors,
+  // and the overlays' no-drag region declaration keeps Chromium's native
+  // window-drag from eating mousedown on sites that paint app-region:drag
+  // across the viewport top (see fix-portrait-immersive-controls/diagnostics).
+  window.addEventListener(
+    'click',
+    (e) => {
+      const t = e.target;
+      if (s.closeBtn && s.closeBtn.contains(t)) {
+        if (e.stopPropagation) e.stopPropagation();
+        exit();
+      } else if (s.entryBtn && s.entryBtn.contains(t) && s.hovered) {
+        if (e.stopPropagation) e.stopPropagation();
+        enter(s.hovered);
+      }
     },
     true
   );

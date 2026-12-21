@@ -4,8 +4,10 @@ import { buildPortraitViewerScript } from '../src/capture/portrait-viewer';
 interface FakeEl {
   tagName: string;
   parentNode: FakeEl | null;
+  parentElement: FakeEl | null;
   children: FakeEl[];
-  style: Record<string, string>;
+  style: AnyRecord;
+  computed: AnyRecord;
   title: string;
   innerHTML: string;
   isConnected: boolean;
@@ -16,6 +18,7 @@ interface FakeEl {
   appendChild: (child: FakeEl) => void;
   removeChild: (child: FakeEl) => void;
   contains: (other: FakeEl) => boolean;
+  insertBefore: (child: FakeEl, ref: FakeEl | null) => void;
   addEventListener: (type: string, fn: (e: AnyRecord) => void) => void;
   listeners: Map<string, ((e: AnyRecord) => void)[]>;
   [key: string]: unknown;
@@ -23,14 +26,38 @@ interface FakeEl {
 
 type AnyRecord = Record<string, unknown>;
 
+function makeStyle(): AnyRecord {
+  const props = new Map<string, { v: string; p: string }>();
+  const api: AnyRecord = {
+    setProperty: (name: string, value: string, priority = '') => {
+      props.set(name, { v: value, p: priority });
+    },
+    getPropertyValue: (name: string) => props.get(name)?.v ?? '',
+    getPropertyPriority: (name: string) => props.get(name)?.p ?? '',
+    removeProperty: (name: string) => {
+      props.delete(name);
+    },
+  };
+  return new Proxy(api, {
+    get: (target, key) =>
+      key in target ? target[key as string] : (props.get(String(key))?.v ?? ''),
+    set: (target, key, value) => {
+      props.set(String(key), { v: String(value), p: '' });
+      return true;
+    },
+  });
+}
+
 function makeEl(tag: string, extra: AnyRecord = {}): FakeEl {
   const attrs = new Map<string, string>();
   const listeners = new Map<string, ((e: AnyRecord) => void)[]>();
   const el: FakeEl = {
     tagName: tag,
     parentNode: null,
+    parentElement: null,
     children: [],
-    style: {},
+    style: makeStyle(),
+    computed: {},
     title: '',
     innerHTML: '',
     isConnected: true,
@@ -40,11 +67,20 @@ function makeEl(tag: string, extra: AnyRecord = {}): FakeEl {
     removeAttribute: (name) => void attrs.delete(name),
     appendChild: (child) => {
       child.parentNode = el;
+      child.parentElement = el;
       el.children.push(child);
+    },
+    insertBefore: (child, ref) => {
+      child.parentNode = el;
+      child.parentElement = el;
+      const i = ref ? el.children.indexOf(ref) : -1;
+      if (i < 0) el.children.push(child);
+      else el.children.splice(i, 0, child);
     },
     removeChild: (child) => {
       el.children = el.children.filter((c) => c !== child);
       child.parentNode = null;
+      child.parentElement = null;
     },
     contains: (other) => {
       let n: FakeEl | null = other;
@@ -60,16 +96,30 @@ function makeEl(tag: string, extra: AnyRecord = {}): FakeEl {
       listeners.set(type, list);
     },
     listeners,
-    getBoundingClientRect: () => ({
-      x: 0,
-      y: 0,
-      ...el.rect,
-      right: el.rect.width,
-      bottom: el.rect.height,
-    }),
+    getBoundingClientRect: () => {
+      const x = Number(el.rect.x ?? 0);
+      const y = Number(el.rect.y ?? 0);
+      return {
+        x,
+        y,
+        ...el.rect,
+        left: x,
+        top: y,
+        right: x + el.rect.width,
+        bottom: y + el.rect.height,
+      };
+    },
     ...extra,
   };
   return el;
+}
+
+interface FakeMedia {
+  matches: boolean;
+  listeners: ((e: AnyRecord) => void)[];
+  addEventListener: (type: string, fn: (e: AnyRecord) => void) => void;
+  removeEventListener: (type: string, fn: (e: AnyRecord) => void) => void;
+  change: () => void;
 }
 
 interface Harness {
@@ -77,16 +127,46 @@ interface Harness {
   document: AnyRecord;
   body: FakeEl;
   docListeners: Map<string, ((e: AnyRecord) => void)[]>;
+  winListeners: Map<string, ((e: AnyRecord) => void)[]>;
+  media: FakeMedia;
   evalScript: (script: string) => void;
   fire: (type: string, event: AnyRecord) => void;
+  fireWin: (type: string, event: AnyRecord) => void;
 }
 
-function installHarness(): Harness {
+function installHarness(preferDark = true): Harness {
   const docListeners = new Map<string, ((e: AnyRecord) => void)[]>();
+  const media: FakeMedia = {
+    matches: preferDark,
+    listeners: [],
+    addEventListener(_type, fn) {
+      media.listeners.push(fn);
+    },
+    removeEventListener(_type, fn) {
+      media.listeners = media.listeners.filter((f) => f !== fn);
+    },
+    change() {
+      for (const fn of [...media.listeners]) fn({});
+    },
+  };
+  const matchMedia = (query: string) => {
+    if (query !== '(prefers-color-scheme: dark)') throw new Error(`unexpected query: ${query}`);
+    return media;
+  };
   const body = makeEl('BODY');
+  const winListeners = new Map<string, ((e: AnyRecord) => void)[]>();
   const win: AnyRecord = {
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, fn: (e: AnyRecord) => void) => {
+      const list = winListeners.get(type) ?? [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener: (type: string, fn: (e: AnyRecord) => void) => {
+      winListeners.set(
+        type,
+        (winListeners.get(type) ?? []).filter((f) => f !== fn)
+      );
+    },
   };
   const document: AnyRecord = {
     fullscreenElement: null,
@@ -108,8 +188,29 @@ function installHarness(): Harness {
       );
     },
   };
+  const computedDefaults: AnyRecord = {
+    position: 'static',
+    zIndex: 'auto',
+    transform: 'none',
+    opacity: '1',
+    filter: 'none',
+    willChange: 'auto',
+    isolation: 'auto',
+    mixBlendMode: 'normal',
+    contain: 'none',
+  };
+  const getComputedStyle = (el: FakeEl) => ({ ...computedDefaults, ...(el.computed ?? {}) });
   const run = (script: string) => {
-    new Function('window', 'document', 'innerWidth', 'innerHeight', 'MutationObserver', script)(
+    new Function(
+      'window',
+      'document',
+      'innerWidth',
+      'innerHeight',
+      'MutationObserver',
+      'getComputedStyle',
+      'matchMedia',
+      script
+    )(
       win,
       document,
       986,
@@ -117,7 +218,9 @@ function installHarness(): Harness {
       class {
         observe(): void {}
         disconnect(): void {}
-      }
+      },
+      getComputedStyle,
+      matchMedia
     );
   };
   run(buildPortraitViewerScript({ entry: 'Rotate to view', exit: 'Exit' }));
@@ -126,9 +229,14 @@ function installHarness(): Harness {
     document,
     body,
     docListeners,
+    winListeners,
+    media,
     evalScript: run,
     fire: (type, event) => {
       for (const fn of docListeners.get(type) ?? []) fn(event);
+    },
+    fireWin: (type, event) => {
+      for (const fn of winListeners.get(type) ?? []) fn(event);
     },
   };
 }
@@ -228,12 +336,23 @@ describe('portrait viewer controller', () => {
 
   it('clamps the entry button into the viewport when the media box overflows', () => {
     const h = installHarness();
-    const video = makeVideo({ rect: { width: 1200, height: 1400 } });
+    // Media scrolled up and pushed right: cx = 700 + 600 + 24 → left clamps to
+    // innerWidth − 44; top edge is off-screen → clamps to 8.
+    const video = makeVideo({ rect: { x: 700, y: -200, width: 1200, height: 1400 } });
     h.fire('pointerover', { target: video });
     const button = h.body.children[0];
-    // Viewport 986x753 → right/bottom clamp to innerWidth/innerHeight − 48.
-    expect(button.style.left).toBe('938px');
-    expect(button.style.top).toBe('705px');
+    expect(button.style.left).toBe('942px');
+    expect(button.style.top).toBe('8px');
+  });
+
+  it('places the entry at the media top edge, centered with a right bias', () => {
+    const h = installHarness();
+    const video = makeVideo({ rect: { x: 100, y: 80, width: 300, height: 533 } });
+    h.fire('pointerover', { target: video });
+    const button = h.body.children[0];
+    // cx = 100 + 150 + 24 = 274 → left = 274 − 18 = 256; top = 80 + 12 = 92.
+    expect(button.style.left).toBe('256px');
+    expect(button.style.top).toBe('92px');
   });
 
   it('enters immersive mode with rotated fill and backdrop', () => {
@@ -245,24 +364,26 @@ describe('portrait viewer controller', () => {
     const video = makeVideo();
     sentinel.enter(video);
     const style = video.getAttribute('style') ?? '';
-    // ratio 294/640 → footprint 986x453 → box 453x986 (rotated).
-    expect(style).toContain('width:453px !important');
-    expect(style).toContain('height:986px !important');
+    // ratio 294/640 → cover 986x753: screen box 1639x753 → CSS 753x1639.
+    expect(style).toContain('width:753px !important');
+    expect(style).toContain('height:1639px !important');
     expect(style).toContain('transform:translate(-50%,-50%) rotate(90deg) !important');
     expect(style).toContain('position:fixed !important');
     expect(sentinel.isImmersive()).toBe(true);
-    // backdrop + close button appended.
-    expect(h.body.children).toHaveLength(2);
+    // video re-parented to body + backdrop + close button appended.
+    expect(h.body.children).toHaveLength(3);
+    expect(h.body.children[0]).toBe(video);
   });
 
   it('reveals the close button near the top and hides it elsewhere', () => {
     const h = installHarness();
     const sentinel = h.window.__trovePortraitViewer as { enter: (el: FakeEl) => void };
     sentinel.enter(makeVideo());
-    const closeBtn = h.body.children[1];
+    const closeBtn = h.body.children[2];
     h.fire('pointermove', { clientY: 40 });
     expect(closeBtn.style.opacity).toBe('1');
-    expect(closeBtn.style.pointerEvents).toBe('auto');
+    expect(closeBtn.style.getPropertyValue('pointer-events')).toBe('auto');
+    expect(closeBtn.style.getPropertyPriority('pointer-events')).toBe('important');
     h.fire('pointermove', { clientY: 400 });
     expect(closeBtn.style.opacity).toBe('0');
   });
@@ -318,6 +439,46 @@ describe('portrait viewer controller', () => {
     expect(h.body.children).toHaveLength(0);
   });
 
+  it('backs the session with the theme color and follows live theme flips', () => {
+    const h = installHarness(true);
+    const sentinel = h.window.__trovePortraitViewer as { enter: (el: FakeEl) => void };
+    sentinel.enter(makeVideo());
+    const backdrop = h.body.children[1];
+    expect(backdrop.getAttribute('data-trove-portrait')).toBe('backdrop');
+    expect(backdrop.style.background).toBe('#1F1F1F');
+
+    h.media.matches = false;
+    h.media.change();
+    expect(backdrop.style.background).toBe('#EFEFEE');
+  });
+
+  it('paints a light backdrop from the start under the light theme', () => {
+    const h = installHarness(false);
+    const sentinel = h.window.__trovePortraitViewer as { enter: (el: FakeEl) => void };
+    sentinel.enter(makeVideo());
+    expect(h.body.children[1].style.background).toBe('#EFEFEE');
+    expect(h.media.listeners).toHaveLength(1);
+  });
+
+  it('drops the theme listener when the session exits', () => {
+    const h = installHarness();
+    const sentinel = h.window.__trovePortraitViewer as {
+      enter: (el: FakeEl) => void;
+      exit: () => void;
+    };
+    sentinel.enter(makeVideo());
+    expect(h.media.listeners).toHaveLength(1);
+    sentinel.exit();
+    expect(h.media.listeners).toHaveLength(0);
+  });
+
+  it('no longer hard-codes a black backdrop in the injected script', () => {
+    const built = buildPortraitViewerScript({ entry: 'a', exit: 'b' });
+    expect(built).not.toContain('background:#000');
+    expect(built).toContain('#1F1F1F');
+    expect(built).toContain('#EFEFEE');
+  });
+
   it('clicking the entry button enters, and labels refresh on re-install', () => {
     const h = installHarness();
     const sentinel = h.window.__trovePortraitViewer as {
@@ -329,12 +490,64 @@ describe('portrait viewer controller', () => {
     h.fire('pointerover', { target: video });
     const button = h.body.children[0];
     expect(button.title).toBe('Rotate to view');
-    for (const fn of button.listeners.get('click') ?? []) fn({});
+    h.fireWin('click', { target: button });
     expect(sentinel.isImmersive()).toBe(true);
 
     sentinel.exit();
     sentinel.setLabels('旋转观看', '退出');
     h.fire('pointerover', { target: makeVideo() });
     expect(h.body.children.some((c) => c.title === '旋转观看')).toBe(true);
+  });
+
+  it('routes overlay clicks through one window capture listener', () => {
+    const h = installHarness();
+    expect(h.winListeners.get('click')).toHaveLength(1);
+    // Re-evaluation must not stack a second router (sentinel guard).
+    h.evalScript(buildPortraitViewerScript({ entry: 'a', exit: 'b' }));
+    expect(h.winListeners.get('click')).toHaveLength(1);
+
+    const sentinel = h.window.__trovePortraitViewer as {
+      enter: (el: FakeEl) => void;
+      isImmersive: () => boolean;
+    };
+    sentinel.enter(makeVideo());
+    const closeBtn = h.body.children[2];
+    expect(closeBtn.listeners.get('click') ?? []).toHaveLength(0);
+    let stopped = false;
+    // Click lands on the icon <path> inside the button, like a real hit test.
+    h.fireWin('click', {
+      target: { parentNode: closeBtn },
+      stopPropagation: () => {
+        stopped = true;
+      },
+    });
+    expect(stopped).toBe(true);
+    expect(sentinel.isImmersive()).toBe(false);
+  });
+
+  it('ignores page clicks outside the overlays', () => {
+    const h = installHarness();
+    const sentinel = h.window.__trovePortraitViewer as {
+      enter: (el: FakeEl) => void;
+      isImmersive: () => boolean;
+    };
+    sentinel.enter(makeVideo());
+    h.fireWin('click', { target: makeEl('DIV') });
+    expect(sentinel.isImmersive()).toBe(true);
+  });
+
+  it('declares no-drag on every injected overlay so site drag regions cannot eat clicks', () => {
+    const built = buildPortraitViewerScript({ entry: 'a', exit: 'b' });
+    expect(built).toContain('-webkit-app-region:no-drag !important');
+    const h = installHarness();
+    const sentinel = h.window.__trovePortraitViewer as { enter: (el: FakeEl) => void };
+    h.fire('pointerover', { target: makeVideo() });
+    expect(h.body.children[0].getAttribute('style')).toContain(
+      '-webkit-app-region:no-drag !important'
+    );
+    sentinel.enter(makeVideo());
+    expect(h.body.children[2].getAttribute('style')).toContain(
+      '-webkit-app-region:no-drag !important'
+    );
   });
 });

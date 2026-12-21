@@ -8,7 +8,7 @@ Defines the trusted `trove://` page scheme: its route namespace, application ser
 
 ### Requirement: Internal scheme and route namespace
 
-The application SHALL register `trove:` as a privileged, standard, secure scheme served only by the application. The canonical routes SHALL be `trove://start/`, `trove://library/`, `trove://tags/`, `trove://automations/`, and `trove://settings/`. A route written without its trailing slash SHALL resolve to the canonical form. An unknown host or path SHALL render an in-app not-found state without any network request.
+The application SHALL register `trove:` as a privileged, standard, secure scheme served only by the application. The canonical routes SHALL be `trove://start/`, `trove://library/`, `trove://tags/`, `trove://automations/`, and `trove://settings/`. A route written without its trailing slash SHALL resolve to the canonical form. An unknown host or path SHALL render an in-app not-found state, themed to the active application theme, without any network request.
 
 #### Scenario: Open a canonical route
 
@@ -27,6 +27,12 @@ The application SHALL register `trove:` as a privileged, standard, secure scheme
 - **WHEN** the user enters `trove://does-not-exist/`
 - **THEN** the application SHALL show an in-app not-found state with a link back to `trove://start/`
 - **AND** it SHALL NOT issue a network request or a web search
+
+#### Scenario: Not-found page follows the theme
+
+- **WHEN** the user opens an unknown `trove://` route while the light theme is active
+- **THEN** the not-found page SHALL render a light background with dark text
+- **AND** in the dark theme it SHALL render a dark background with light text
 
 ### Requirement: Internal pages are first-class tabs
 
@@ -149,7 +155,7 @@ Closing, reloading, or navigating an internal page SHALL NOT cancel backend-owne
 
 ### Requirement: Internal page reload and failure
 
-Reloading an internal tab SHALL reload its current route in place without losing it. A failed internal page load SHALL show a retry state that reloads the same route.
+Reloading an internal tab SHALL reload its current route in place without losing it. A failed internal page load SHALL show a retry state that reloads the same route, painted with the active application theme.
 
 #### Scenario: Reload keeps the route
 
@@ -162,3 +168,8 @@ Reloading an internal tab SHALL reload its current route in place without losing
 - **WHEN** an internal page fails to load
 - **THEN** the tab SHALL show a retry state
 - **AND** activating retry SHALL reload the same route
+
+#### Scenario: Failure page follows the theme
+
+- **WHEN** a load-failure retry state is shown while the theme changes
+- **THEN** the failure page background and text SHALL match the newly resolved theme

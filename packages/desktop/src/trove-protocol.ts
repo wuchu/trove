@@ -93,7 +93,7 @@ export function resolveTroveRequest(rawUrl: string, options: ResolveOptions): Tr
 function notFoundResponse(host: string): Response {
   const label = host ? `trove://${host.replace(/[&<>"]/g, '')}/` : 'trove://';
   const html = `<!doctype html><meta charset="utf-8"><title>Trove</title>
-<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#111;color:#e8e8e8;font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif}main{text-align:center}h1{font-size:20px;margin:0 0 8px}p{color:#9aa0a6;margin:0 0 20px}a{color:#5b9dff}</style>
+<style>:root{color-scheme:light dark}body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#EFEFEE;color:#34322E;font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif}main{text-align:center}h1{font-size:20px;margin:0 0 8px}p{color:#5E5C57;margin:0 0 20px}a{color:#2C84DC}@media (prefers-color-scheme:dark){body{background:#1F1F1F;color:#E8E8E8}p{color:#9AA0A6}a{color:#5B9DFF}}</style>
 <main><h1>Page not found</h1><p>${label} does not exist in this application.</p><a href="${START_ROUTE_URL}">Go to the start page</a></main>`;
   return new Response(html, {
     status: 404,

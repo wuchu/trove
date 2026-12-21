@@ -1,8 +1,9 @@
-// Live check for portrait-rotate-immersive-viewer: the in-page viewer sentinel
+// Live check for the portrait immersive viewer: the in-page viewer sentinel
 // installs on every http(s) page (hover-gated entry button, immersive rotated
-// fill over a black backdrop, Esc/top-hover ✕ exit, img photos, landscape
-// media ignored, cleanup on tab switch/navigation) and the tools menu no
-// longer contains a rotate row. Dev instance on CDP 9444 only.
+// fill over a theme backdrop, Esc/top-hover ✕ exit with no-drag clickability
+// and click-target assertions, img photos, landscape media ignored, cleanup on
+// tab switch/navigation) and the tools menu no longer contains a rotate row.
+// Dev instance on CDP 9444 only.
 //
 // Note: tabCreate/tabActivate return {ok,state,info} without an id — resolve
 // tab ids through tabsGetState().activeTabId after each create.
@@ -469,11 +470,14 @@ const main = async () => {
     await sleep(700);
     const entryVisible = await page.evaluate(
       `(() => { const s = window.__trovePortraitViewer;
-        return JSON.stringify({ has: s.hasEntry(), immersive: s.isImmersive() }); })()`
+        const btn = document.querySelector('[data-trove-portrait="entry"]');
+        return JSON.stringify({ has: s.hasEntry(), immersive: s.isImmersive(),
+          ar: btn ? getComputedStyle(btn).getPropertyValue('-webkit-app-region') : 'none' }); })()`
     );
+    const ev = JSON.parse(entryVisible);
     record(
       'hover shows the entry button without auto-rotating',
-      JSON.parse(entryVisible).has === true && JSON.parse(entryVisible).immersive === false,
+      ev.has === true && ev.immersive === false && ev.ar === 'no-drag',
       entryVisible
     );
 
@@ -509,14 +513,28 @@ const main = async () => {
       const r = btn.getBoundingClientRect();
       return JSON.stringify({
         opacity: btn.style.opacity,
+        ar: getComputedStyle(btn).getPropertyValue('-webkit-app-region'),
+        pe: getComputedStyle(btn).pointerEvents,
         rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width)],
       });
     })()`);
+    const cp = JSON.parse(closeProbe);
     record(
-      'top hover reveals the close button',
-      JSON.parse(closeProbe).opacity === '1',
+      'top hover reveals the close button (visible, clickable, no-drag)',
+      cp.opacity === '1' && cp.pe === 'auto' && cp.ar === 'no-drag',
       closeProbe
     );
+    // Capture the element the real click hit, walking up to the injected
+    // overlay so an inner <svg>/<path> counts as the button itself.
+    await page.evaluate(`(() => {
+      window.__troveVerifyClick = null;
+      window.addEventListener('click', (e) => {
+        let n = e.target;
+        while (n && !(n.getAttribute && n.getAttribute('data-trove-portrait'))) n = n.parentElement;
+        window.__troveVerifyClick = n ? n.getAttribute('data-trove-portrait') : String(e.target && e.target.tagName);
+      }, true);
+      return true;
+    })()`);
     // clickAt expects an EXPRESSION yielding a JSON string — pass SPOT(...)
     // itself, not its already-evaluated value (a bare {..} literal throws).
     const closeSpotExpr = SPOT(`document.querySelector('[data-trove-portrait="close"]')`);
@@ -580,10 +598,13 @@ const main = async () => {
       afterClose = domAfter;
     }
     const post = JSON.parse(afterClose);
+    const clickHit = await page.evaluate('window.__troveVerifyClick ?? null');
     record(
       'close-button click exits and restores the page',
-      post.immersive === false && post.residue.filter((n) => n !== 'entry').length === 0,
-      `${afterClose} hits=${hitStack}${domClickNote}`
+      post.immersive === false &&
+        post.residue.filter((n) => n !== 'entry').length === 0 &&
+        clickHit === 'close',
+      `${afterClose} hits=${hitStack} clickHit=${clickHit}${domClickNote}`
     );
     // Prove the entry is hover-gated exactly like the avatar-card case: the
     // topmost media under the pointer is NON-eligible (tiny img), so the
@@ -784,14 +805,22 @@ const main = async () => {
       });
       await sleep(600);
       const after = await page.evaluate(`(() => { const s = window.__trovePortraitViewer;
-        const nodes = [...document.querySelectorAll('[data-trove-portrait]')].length;
+        // A pointer resting on eligible media legitimately re-mounts the entry
+        // button right after exit (hover re-evaluation), so only immersive
+        // residue counts here.
+        const nodes = [...document.querySelectorAll('[data-trove-portrait]')]
+          .map((n) => n.getAttribute('data-trove-portrait')).filter((n) => n !== 'entry');
         const rotated = [...document.querySelectorAll('video,img')].some((el) =>
           (el.getAttribute('style') || '').includes('rotate(90deg'));
         document.getElementById('probe-portrait-photo')?.remove();
         return JSON.stringify({ immersive: s.isImmersive(), rotated, nodes }); })()`);
       const post = JSON.parse(after);
       photoOk =
-        imm.rotated && imm.backdrops >= 1 && !post.immersive && !post.rotated && post.nodes === 0;
+        imm.rotated &&
+        imm.backdrops >= 1 &&
+        !post.immersive &&
+        !post.rotated &&
+        post.nodes.length === 0;
       photoDetail += ` imm=${JSON.stringify(imm.box)} after=${after}`;
     }
     record('portrait photo enters immersive view and exits on Escape', photoOk, photoDetail);

@@ -37,7 +37,7 @@
 ## 7. Integration verification
 
 - [x] 7.1 Run the full suites and checks: `pnpm test`, `pnpm lint`, `pnpm format:check`
-- [ ] 7.2 Live pass in `pnpm dev`: save from an image, video poster, and background image; watch feed statuses including a processing video; inspect a skipped and a failed entry in the detail pane; switch tabs and confirm feed scope; confirm an unconfigured domain captures no video and a configured domain uses its mode and gap fill; restart and confirm settings persist
+- [x] 7.2 Live pass in `pnpm dev`: save from an image, video poster, and background image; watch feed statuses including a processing video; inspect a skipped and a failed entry in the detail pane; switch tabs and confirm feed scope; confirm an unconfigured domain captures no video and a configured domain uses its mode and gap fill; restart and confirm settings persist
 
 ## Workflow follow-up
 

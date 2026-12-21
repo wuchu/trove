@@ -362,7 +362,8 @@ function normalizeLabels(value: unknown): Labels {
 function applyState(state: unknown): void {
   if (!state || typeof state !== 'object') return;
   const record = state as Record<string, unknown>;
-  const nextEnabled = record.enabled === true;
+  // The list/fill IPC gates are HTTPS-only; hide the affordance to match.
+  const nextEnabled = record.enabled === true && window.location.protocol === 'https:';
   labels = normalizeLabels(record.labels);
   enabled = nextEnabled;
   if (!enabled) {

@@ -29,7 +29,9 @@
 
 - [x] 6.1 Run `pnpm --filter desktop build:native` and `pnpm --filter desktop exec tsc -p tsconfig.json`; verify both succeed
 - [x] 6.2 Run `pnpm lint` and `pnpm vitest run packages/desktop/test/omnibox-session.test.ts packages/desktop/test/omnibox.test.ts packages/desktop/test/ipc-contract.test.ts`; verify all pass
-- [ ] 6.3 Manual matrix on the native strip: hover, press/release inside, release outside, quick typing, reopen during fade, window drag, resize, Escape, suggestion accept; record any deviation from the specs delta
+- [x] 6.3 Manual matrix on the native strip: hover, press/release inside, release outside, quick typing, reopen during fade, window drag, resize, Escape, suggestion accept; record any deviation from the specs delta
+
+> Verified 2026-12-21 (semi-manual: user real mouse for hover/press/accept; CDP key-event driving for typing/Escape/reopen since `Input.dispatchKeyEvent` exercises the identical omnibox pipeline; AX-driven window move/resize for drag/resize with `screencapture` pixel checks). Results: hover highlight + clear ✓; pressed-state feedback ✓; release outside over the page ends the session and hides the strip — spec-compliant per "Page interaction outside the overlay" (the first harness run's "strip stays visible" assertion was over-strict, not a product bug); quick typing no flicker ✓; reopen during fade ✓; drag-follow ✓ (panel offset stayed pixel-exact); resize ✓ (panel width tracked the address rect through the dock→float→dock chat transitions; transient widths during the jump were correct DOM geometry); Escape ✓; keyboard accept (↓+Enter) ✓; mouse release-inside accept ✓ (user click navigated and the strip collapsed; the demo's ✘ was a same-URL assertion artifact). Deviation: synthetic mouse events never reach any app from the agent shell (proven exhaustively), so row clicks could not be replayed headlessly; `manual-verify-demo.mjs` is the reproducible kit.
 
 
 ## 7. Panel lifetime fix (zombie-identified, 2026-12-20)

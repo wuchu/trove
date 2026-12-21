@@ -195,47 +195,58 @@ The global Chat toggle at the title band's trailing edge SHALL render without a 
 - **WHEN** glass is unavailable or reduced transparency is requested
 - **THEN** the same borderless resting, hover, and selected treatments SHALL apply
 
-### Requirement: Chrome-style tabs
+### Requirement: Translucent tab chips
 
-The tab strip SHALL follow Chrome's tab anatomy for page and internal tabs alike: bottom-anchored tabs with rounded top corners, an active tab sharing the toolbar surface, transparent inactive tabs with hairline separators, and a close affordance on the active, hovered, or focused tab. Glass SHALL render the tab-strip frame, toolbar, and active tab as distinct translucent tints; without glass they SHALL remain opaque.
+The tab strip SHALL render page and internal tabs as bottom-anchored translucent chips with rounded top corners. The active tab SHALL paint the same semi-transparent black fill as the address row band over the same chrome field, so the two composite to the same color; inactive tabs SHALL paint a semi-transparent grey fill with theme-muted ink. Hover SHALL stack a translucent interactive fill over the chip.
 
-#### Scenario: Active tab attaches to the toolbar
+#### Scenario: Active tab chip
 
 - **WHEN** any tab is active
-- **THEN** the title band SHALL render on the tab-strip frame surface
-- **AND** the active tab SHALL be bottom-anchored with rounded top corners and square bottom corners
-- **AND** the active tab SHALL use the toolbar surface with no border, outline, or shadow
+- **THEN** it SHALL be bottom-anchored with rounded top corners and square bottom corners
+- **AND** it SHALL paint the same semi-transparent black fill as the address row band over the same chrome field
+- **AND** it SHALL composite to the same color as the address row band
+- **AND** its title, icons, and controls SHALL use light ink
+- **AND** it SHALL have no border, outline, or shadow
 - **AND** the title band SHALL NOT render a separator line between the tab strip and the toolbar row
-- **AND** when glass is active the toolbar surface tint SHALL remain distinguishable from the tab-strip frame tint
 
-#### Scenario: Inactive and hovered tabs
+#### Scenario: Address row band
+
+- **WHEN** the address row renders
+- **THEN** it SHALL paint the semi-transparent black address band with light navigation and tool controls
+- **AND** the active tab SHALL paint the same fill
+- **AND** the address capsule, find bar, permission badge, and tools control SHALL render above it with their existing geometry
+
+#### Scenario: Inactive tab chips
 
 - **WHEN** a tab is not active
-- **THEN** it SHALL render transparent with no outline
-- **AND** a hairline divider SHALL separate adjacent inactive tabs
-- **AND** the divider SHALL NOT render next to the active or hovered tab
-- **WHEN** the pointer hovers an inactive tab
-- **THEN** the tab SHALL show a translucent fill with the same top-rounded shape and a brighter title
-- **AND** the translucent fill SHALL remain visible over the glass material
+- **THEN** it SHALL paint a semi-transparent grey fill with theme-muted ink
+- **AND** a hairline divider SHALL separate adjacent inactive chips
+- **AND** the divider SHALL NOT render next to the active or hovered chip
+
+#### Scenario: Hovered inactive tabs
+
+- **WHEN** the pointer hovers an inactive chip
+- **THEN** it SHALL show a translucent interactive fill stacked over the chip and brighten its ink
+- **AND** the hover fill SHALL remain visible over glass and opaque chrome surfaces
 
 #### Scenario: Close affordance
 
 - **WHEN** a closable tab is active, hovered, or contains keyboard focus
-- **THEN** its close control SHALL be visible
+- **THEN** its close control SHALL be visible and legible on the chip fill
 - **WHEN** a closable tab is inactive, unhovered, and unfocused
 - **THEN** its close control SHALL be visually hidden without changing the tab's layout
 - **AND** middle-clicking the tab SHALL still close it
 
-#### Scenario: Internal tabs share the anatomy
+#### Scenario: Internal tabs share the chip treatment
 
 - **WHEN** an internal tab renders in the strip
-- **THEN** it SHALL use the same geometry, active attachment, hover, and close affordance rules as a page tab
+- **THEN** it SHALL use the same geometry, active and inactive fills, hover, and close affordance rules as a page tab
 
-#### Scenario: Opaque fallback preserves the tab anatomy
+#### Scenario: Glass and opaque parity
 
-- **WHEN** glass is unavailable on the current platform, macOS version, or accessibility setting
-- **THEN** the title band, toolbar, and active tab SHALL use their opaque surfaces
-- **AND** the tab anatomy, separators, and close affordance SHALL behave exactly as before
+- **WHEN** the tab strip and address row render over glass or over the opaque chrome surface
+- **THEN** the same chip fills, address band, and inks SHALL apply
+- **AND** the chrome surface SHALL remain visible around and behind the chips and the band
 
 ### Requirement: Borderless toolbar navigation controls
 

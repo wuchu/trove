@@ -461,10 +461,11 @@ async function loadDevErrorPage(
   error: unknown
 ): Promise<void> {
   const html = `<!doctype html><meta charset="utf-8"><title>UI dev server unavailable</title>
-<body style="font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;background:#111;color:#e8e8e8;padding:32px">
+<style>:root{color-scheme:light dark}body{background:#EFEFEE;color:#34322E}p{color:#5E5C57}pre{color:#DC2626}@media (prefers-color-scheme:dark){body{background:#111;color:#E8E8E8}p{color:#9AA0A6}pre{color:#FF7B72}}</style>
+<body style="font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;padding:32px">
 <h1 style="font-size:20px">UI dev server unavailable</h1>
-<p style="color:#9aa0a6">Could not load <code>${escapeHtml(target)}</code>.</p>
-<pre style="white-space:pre-wrap;color:#ff7b72">${escapeHtml(String(error))}</pre>
+<p>Could not load <code>${escapeHtml(target)}</code>.</p>
+<pre style="white-space:pre-wrap">${escapeHtml(String(error))}</pre>
 <p style="color:#9aa0a6">Start it with <code>pnpm dev</code> or unset <code>CAPTURE_UI_DEV_SERVER</code>.</p>
 </body>`;
   await contents
@@ -939,7 +940,9 @@ function tabState(): TabsState {
 function publishTabs(): TabsState {
   if (publishQuiesced) return { tabs: [], activeTabId: null };
   const tabs = tabState();
-  chromeView?.webContents.send(EVENTS.tabs, tabs);
+  // The capture panel and internal pages mirror the shell's active tab too;
+  // chromeView-only delivery leaves their feeds stale after tab switches.
+  broadcastToUi(EVENTS.tabs, tabs);
   if (chatStore) broadcastCopilot();
   if (sessionReady) scheduleBrowserSessionSave();
   return tabs;

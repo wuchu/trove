@@ -19,8 +19,10 @@
 
 ## 4. Context menu integration
 
-- [ ] 4.1 Extend `showPageContextMenu` to asynchronously assemble a localized "填充登录" submenu when the preference is on, the tab is a user page tab, the URL is HTTPS, and `params.formControlType === 'input-password'`; list form/index accounts and show a disabled "no saved login" entry when none exist. Verify by manual right-click on the local HTTPS test page and by asserting the gate order in a unit test.
-- [ ] 4.2 Wire selection to the fill executor, update the account index after a successful fill or observed username, and show a localized native error dialog on cancel/denial/timeout. Verify the cancel path manually (deny the macOS prompt) and confirm fields are unchanged.
+- [x] 4.1 Extend `showPageContextMenu` to asynchronously assemble a localized "填充登录" submenu when the preference is on, the tab is a user page tab, the URL is HTTPS, and `params.formControlType === 'input-password'`; list form/index accounts and show a disabled "no saved login" entry when none exist. Verify by manual right-click on the local HTTPS test page and by asserting the gate order in a unit test.
+- [x] 4.2 Wire selection to the fill executor, update the account index after a successful fill or observed username, and show a localized native error dialog on cancel/denial/timeout. Verify the cancel path manually (deny the macOS prompt) and confirm fields are unchanged.
+
+> Verified 2026-12-21 via `packages/desktop/scripts/manual-verify-demo.mjs` (isolated profile + temp keychain + self-signed HTTPS fixture) with real-mouse steps performed by the user: right-click on the password field opened the native menu with 「填充登录 → tester」 (screenshot-confirmed; Electron popup NSMenus are invisible to AX scans from the harness context, so menu presence was proven via region `screencapture`), selecting tester filled `menu-p4ss` with `window.__submits === 0`, and the Escape-cancel path left both fields empty with zero submits. Gate order covered by `test/keychain-menu.test.ts`. Deviation: cancel was exercised via menu Escape rather than denying the Keychain authorization prompt (denial mapping is unit-tested in 2.4/6.2).
 
 ## 5. Settings UI and localization
 
@@ -30,7 +32,7 @@
 ## 6. Integration verification
 
 - [x] 6.1 Run `pnpm lint`, `pnpm format:check`, and `pnpm test` and confirm all pass.
-- [ ] 6.2 Run a manual end-to-end check with a temporary keychain and a local HTTPS test page: enable, fill, cancel, HTTP rejection, agent-tab exclusion, and restart persistence. Confirm the real login keychain and production data were never read.
+- [x] 6.2 Run a manual end-to-end check with a temporary keychain and a local HTTPS test page: enable, fill, cancel, HTTP rejection, agent-tab exclusion, and restart persistence. Confirm the real login keychain and production data were never read.
 - [x] 6.3 Document the feature and its opt-in/prompt behavior in the root `README.md` and verify the described steps match the shipped UI.
 
 ## 7. Content preload and credential IPC
@@ -47,7 +49,7 @@
 
 ## 9. Integration verification
 
-- [ ] 9.1 Run `pnpm lint`, `pnpm format:check`, and `pnpm test` and confirm all pass.
+- [x] 9.1 Run `pnpm lint`, `pnpm format:check`, and `pnpm test` and confirm all pass.
 - [x] 9.2 Run a live end-to-end check in an isolated profile: the lock appears only on HTTPS login forms, lists accounts, fills after authorization, hides on agent/internal/disabled tabs, and never prompts before activation. Confirm no real login-keychain item was read without user consent.
 
 ## Workflow follow-up

@@ -5,14 +5,14 @@
     <title>Failed to load</title>
     <style>
       :root {
-        color-scheme: dark;
+        color-scheme: light dark;
       }
       html,
       body {
         margin: 0;
         height: 100%;
-        background: #111111;
-        color: #e8e8e8;
+        background: #efefee;
+        color: #34322e;
         font:
           14px/1.6 -apple-system,
           BlinkMacSystemFont,
@@ -29,18 +29,34 @@
         margin: 0 0 12px;
       }
       p {
-        color: #9aa0a6;
+        color: #5e5c57;
         word-break: break-all;
       }
       .url {
-        color: #e8e8e8;
+        color: #34322e;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 12px;
       }
       .error {
-        color: #ff7b72;
+        color: #dc2626;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 12px;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background: #1f1f1f;
+          color: #f4eee7;
+        }
+        p {
+          color: #a8a6a0;
+        }
+        .url {
+          color: #f4eee7;
+        }
+        .error {
+          color: #ff7b72;
+        }
       }
     </style>
   </head>
